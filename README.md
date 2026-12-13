@@ -8,13 +8,27 @@ After a set number of replies, the extension sends the new messages to a "memory
 
 Every character card in the chat (or every member of a group chat) gets its own memories. Named side characters (NPCs) can be tracked too, and so can your persona if you want.
 
-There are two ways the memories get back into the prompt.
+There are three ways the memories get back into the prompt.
 
 **Vector recall (default).** Every memory is embedded. Right before a character speaks, that character's memories are ranked against the last few messages, and the most relevant ones, plus the newest few, are injected into the prompt in story order. Side characters who were mentioned in the recent messages get their own short block. Only the speaking character's memories are used, so in a group chat each member recalls only their own past. In this mode the lorebook entries are switched off for World Info, so nothing is injected twice; you can still read and edit them in the World Info editor.
 
+**Smart recall (no embeddings).** Every memory is scored against the last few messages using only text and the extra details the memory model writes with each memory: its importance (1 to 10), its storyline, the people, places and things it involves (with nicknames and aliases), and search words including synonyms. The score combines five parts, each with a weight you can change: word match (BM25, the classic search-engine ranking), names in the scene (matched by name or alias, with rare names counting more and the character's own name not counting), whether the memory's storyline is active in the latest messages, importance, and recency. It runs in the browser in a few milliseconds and needs no embedding model, no server and no extra requests when a character replies. Like vector recall, it keeps the lorebook entries switched off for World Info.
+
 **Keyword activation.** SillyTavern's World Info activates the entries by keyword, as with any lorebook. Card characters' entries carry a character filter, so only the character who is speaking can activate their own memories. Side characters' entries activate when their name is mentioned. You can also mark the entries for SillyTavern's own Vector Storage extension.
 
-You can switch between the two at any time; existing entries are updated to match.
+You can switch between the three at any time; existing entries are updated to match.
+
+In vector and smart recall, the newest few memories are always included, and so are a character's most important ones (rated 9 or 10 by default), so a character never forgets a betrayal or a deep secret just because nobody mentioned it this turn.
+
+## Overviews and storylines
+
+Each character can keep a short overview of everything they know: the important facts, relationships, promises, secrets and open situations. It's sent with every recall, so the character keeps the big picture even when the search misses something, and in keyword mode it becomes an always-on World Info entry. The overview is first written once a character has 8 memories and rewritten after every 12 new ones (both adjustable); each rewrite takes one request to the memory model. If memories are undone or deleted, the overview is dropped and written again at the next update, so it never keeps a fact that's gone.
+
+Each memory also belongs to a storyline, such as "the vault heist" or "Alice and Bob's rivalry". The memory model is shown the storylines already in use and reuses their names. After each batch it says which storylines are active, and smart recall gives a bonus to memories from those storylines. The active storylines are shown in the status box at the top of the panel.
+
+## Narrator cards
+
+If a card is a narrator or storyteller rather than a character, turn it off under Characters ("Save memories for ..."). It then gets no memories of its own, and the side characters it plays get theirs instead: when one of them is mentioned in the recent messages, their memories are recalled in its place, with the full number of memories a main character would get. Keep side character tracking on when you use this. The setting is saved per card, so a narrator card stays a narrator in every chat.
 
 ## Keeping memories in step with the chat
 
@@ -42,15 +56,19 @@ The settings appear under Extensions as **Memory Clusters**.
 
 **Lorebook.** By default each chat gets its own lorebook, named with a prefix you can change and bound to the chat as its chat lorebook. You can instead use one shared lorebook. If a chat already has a chat lorebook, memories are added to it. You can also set the entry text template, World Info position, depth, role and order, and the merge threshold.
 
-**Vectorization.** Four embedding sources are available. "SillyTavern local (Transformers)" runs on the SillyTavern server with no setup; the model downloads on first use. "SillyTavern Vector Storage's source" uses whatever source, model and key you set up in SillyTavern's Vector Storage extension (OpenAI, Cohere, Ollama, llama.cpp, and the others it supports, except the ones that embed in the browser). "Ollama" and "OpenAI-compatible" call an embedding endpoint directly; their vectors are cached in the browser so each memory is only embedded once, and again only if its text changes. You also set how many memories are recalled, the minimum similarity, how many recent messages form the search query, how many of the newest memories are always included, and where the block is injected.
+**Recall.** How many memories are recalled, how many recent messages form the search, how many of the newest are always included, the importance threshold for memories that are always included, the overview settings, and where the block is injected. These apply to both vector and smart recall.
+
+**Smart recall.** The five weights, the recency half-life (after how many newer memories the recency bonus halves), and how many of the latest batches count when deciding which storylines are active.
+
+**Vectorization.** Four embedding sources are available. "SillyTavern local (Transformers)" runs on the SillyTavern server with no setup; the model downloads on first use. "SillyTavern Vector Storage's source" uses whatever source, model and key you set up in SillyTavern's Vector Storage extension (OpenAI, Cohere, Ollama, llama.cpp, and the others it supports, except the ones that embed in the browser). "Ollama" and "OpenAI-compatible" call an embedding endpoint directly; their vectors are cached in the browser so each memory is only embedded once, and again only if its text changes. You also set the minimum similarity a memory needs to be recalled.
 
 **Memory model connection.** The same four options as Summaryception, using its connection code: the main API (your current connection), a saved Connection Profile, Ollama, or any OpenAI-compatible endpoint. Failed requests are retried with backoff, and a request timeout stops a model that hangs. Using a separate, cheaper model here keeps memory updates from slowing your main chat. "Test memory model" checks that the model answers with the expected JSON.
 
-**Prompts.** The system prompt, the extraction prompt and the merge prompt can all be edited and reset. The extraction prompt's reply has to be JSON in the shape the default prompt asks for.
+**Prompts.** The system prompt, the extraction prompt, the merge prompt and the overview prompt can all be edited and reset. If you never changed the extraction prompt, it is updated to the new version automatically; if you customized it, reset it to get the importance, storyline and entity fields that smart recall uses. The extraction prompt's reply has to be JSON in the shape the default prompt asks for.
 
 ## Panel and commands
 
-The panel shows which lorebook the chat uses, how many messages have been read, how many replies are waiting, and every memory grouped by character, with an icon for how it was learned (experienced, witnessed, told) and a button to delete it. "Preview recall" shows exactly what the current character would recall right now. "Rebuild" deletes this chat's memories and reads the whole chat again.
+The panel shows which lorebook the chat uses, how many messages have been read, how many replies are waiting, and every memory grouped by character, with the character's overview on top, an icon for how it was learned (experienced, witnessed, told), a star on important memories, and a button to delete it. Hover over a memory to see its importance and storyline. Deleting asks for confirmation first (you can turn that off), and a notification confirms what was deleted. "Preview recall" shows exactly what the current character would recall right now. "Rebuild" deletes this chat's memories and reads the whole chat again.
 
 Slash commands:
 

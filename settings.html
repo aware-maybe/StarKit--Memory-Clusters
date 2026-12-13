@@ -25,6 +25,7 @@
             <details class="mc-section">
                 <summary>Memories in this chat</summary>
                 <div id="mc_browser" class="mc-browser"></div>
+                <label class="checkbox_label"><input type="checkbox" data-setting="confirmDelete"> <span>Ask before deleting a memory</span></label>
             </details>
 
             <!-- ─── Update frequency ─── -->
@@ -56,7 +57,8 @@
             <!-- ─── Characters ─── -->
             <details class="mc-section">
                 <summary>Characters</summary>
-                <small>Every character card in the chat (or every group member) gets its own memories.</small>
+                <small>Every character card in the chat (or every group member) gets its own memories. Turn a card off if it's a narrator: it then gets no memories of its own, and the side characters it plays are recalled instead (side character tracking should be on).</small>
+                <div id="mc_card_toggles" class="mc-card-toggles"></div>
                 <label class="checkbox_label"><input type="checkbox" data-setting="trackNpcs"> <span>Also track named side characters (NPCs)</span></label>
                 <label class="checkbox_label"><input type="checkbox" data-setting="trackUser"> <span>Also track your persona</span></label>
                 <label>Known memories shown to the model per character</label>
@@ -84,10 +86,12 @@
 
                 <label>Recall</label>
                 <select class="text_pole" data-setting="activation">
-                    <option value="vector">Vector: recall the most relevant memories (recommended)</option>
+                    <option value="vector">Vector: rank memories with embeddings</option>
+                    <option value="smart">Smart: names, keywords, storylines and importance (no embeddings)</option>
                     <option value="keyword">Keyword: World Info activates entries by keyword</option>
                 </select>
-                <small class="mc-only-vector">Entries stay in the lorebook but are switched off for World Info; this extension recalls them instead.</small>
+                <small class="mc-only-recall">Entries stay in the lorebook but are switched off for World Info; this extension recalls them instead.</small>
+                <small class="mc-only-smart">Runs in the browser with no embedding model and no extra requests. Tune it under Smart recall.</small>
                 <small class="mc-only-keyword">Card characters' entries carry a character filter, so only the character speaking gets them. Side characters' entries activate when their name is mentioned.</small>
 
                 <label>Entry text</label>
@@ -124,8 +128,70 @@
                 <small>Merged entries remember what they came from, so undoing messages still restores the right memories.</small>
             </details>
 
+            <!-- ─── Recall ─── -->
+            <details class="mc-section mc-only-recall">
+                <summary>Recall</summary>
+                <div class="mc-grid">
+                    <div><label>Memories recalled</label><input class="text_pole" type="number" min="1" max="100" data-setting="vecTopK"></div>
+                    <div><label>Messages used as the query</label><input class="text_pole" type="number" min="1" max="20" data-setting="vecQueryMessages"></div>
+                    <div><label>Newest always included</label><input class="text_pole" type="number" min="0" max="50" data-setting="vecRecentAlways"></div>
+                    <div><label>Side character memories</label><input class="text_pole" type="number" min="1" max="50" data-setting="vecNpcTopK"></div>
+                </div>
+                <label class="checkbox_label"><input type="checkbox" data-setting="vecIncludeNpcs"> <span>Add side characters' memories when they're mentioned</span></label>
+
+                <label>Always include memories rated at least (importance 1-10, 0 = off)</label>
+                <div class="mc-grid">
+                    <div><input class="text_pole" type="number" min="0" max="10" data-setting="alwaysImportance"></div>
+                    <div><label>at most</label><input class="text_pole" type="number" min="0" max="30" data-setting="alwaysMax"></div>
+                </div>
+                <small>So a character never forgets a betrayal or a deep secret just because nobody mentioned it this turn.</small>
+
+                <label class="checkbox_label"><input type="checkbox" data-setting="digestEnabled"> <span>Keep an overview for each character</span></label>
+                <small>A short summary of everything the character knows, sent with every recall. Rewriting it takes one request to the memory model each time.</small>
+                <div class="mc-grid">
+                    <div><label>Start after N memories</label><input class="text_pole" type="number" min="1" max="500" data-setting="digestMinMemories"></div>
+                    <div><label>Rewrite after N new</label><input class="text_pole" type="number" min="1" max="500" data-setting="digestEvery"></div>
+                    <div><label>Length (words)</label><input class="text_pole" type="number" min="50" max="1000" data-setting="digestWords"></div>
+                </div>
+
+                <label>Injection position</label>
+                <select class="text_pole" data-setting="injectPosition">
+                    <option value="in_chat">In chat at depth</option>
+                    <option value="chat_top">Top of chat history</option>
+                    <option value="after_main">After the main prompt / story string</option>
+                    <option value="before_main">Before the main prompt</option>
+                </select>
+                <div class="mc-grid">
+                    <div id="mc_inject_depth_row"><label>Depth</label><input class="text_pole" type="number" min="0" max="100" data-setting="injectDepth"></div>
+                    <div><label>Role</label>
+                        <select class="text_pole" data-setting="injectRole">
+                            <option value="system">System</option><option value="user">User</option><option value="assistant">Assistant</option>
+                        </select>
+                    </div>
+                </div>
+                <label>Injection template <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="injectTemplate" title="Reset"></i></label>
+                <textarea class="text_pole textarea_compact" rows="4" data-setting="injectTemplate"></textarea>
+                <small><code>{{character}}</code>, <code>{{digest}}</code>, <code>{{memories}}</code></small>
+            </details>
+
+            <!-- ─── Smart recall ─── -->
+            <details class="mc-section mc-only-smart">
+                <summary>Smart recall</summary>
+                <small>Each memory gets a score from these parts, each between 0 and 1, multiplied by its weight. Set a weight to 0 to ignore that part.</small>
+                <div class="mc-grid">
+                    <div><label title="BM25 text match between the memory (with its keywords and synonyms) and the recent messages">Word match</label><input class="text_pole" type="number" min="0" max="5" step="0.1" data-setting="smartWeightRelevance"></div>
+                    <div><label title="People, places and things from the memory, matched by name or alias in the recent messages">Names in the scene</label><input class="text_pole" type="number" min="0" max="5" step="0.1" data-setting="smartWeightEntities"></div>
+                    <div><label title="The memory belongs to a storyline active in the latest batches">Active storyline</label><input class="text_pole" type="number" min="0" max="5" step="0.1" data-setting="smartWeightThread"></div>
+                    <div><label title="1-10, rated by the memory model when the memory was written">Importance</label><input class="text_pole" type="number" min="0" max="5" step="0.1" data-setting="smartWeightImportance"></div>
+                    <div><label title="Newer memories score higher">Recency</label><input class="text_pole" type="number" min="0" max="5" step="0.1" data-setting="smartWeightRecency"></div>
+                    <div><label title="After this many newer memories, the recency bonus is half">Recency half-life</label><input class="text_pole" type="number" min="1" max="1000" data-setting="smartHalfLife"></div>
+                    <div><label title="Storylines from this many of the latest batches count as active">Storyline window (batches)</label><input class="text_pole" type="number" min="1" max="20" data-setting="threadWindow"></div>
+                </div>
+                <small>The active storylines are shown in the status box at the top. Memories written before this mode existed have no storyline or importance; they score on word match, names and recency.</small>
+            </details>
+
             <!-- ─── Vectorization ─── -->
-            <details class="mc-section">
+            <details class="mc-section mc-only-vector">
                 <summary>Vectorization</summary>
                 <label>Embedding source</label>
                 <select class="text_pole" data-setting="vecSource">
@@ -145,36 +211,8 @@
                     <label>API key</label><input class="text_pole" type="password" data-setting="vecOpenaiKey" autocomplete="off">
                     <label>Embedding model</label><input class="text_pole" type="text" data-setting="vecOpenaiModel" placeholder="text-embedding-3-small">
                 </div>
-
-                <div class="mc-grid">
-                    <div><label>Memories recalled</label><input class="text_pole" type="number" min="1" max="100" data-setting="vecTopK"></div>
-                    <div><label>Minimum similarity</label><input class="text_pole" type="number" min="0" max="1" step="0.05" data-setting="vecThreshold"></div>
-                    <div><label>Messages used as the query</label><input class="text_pole" type="number" min="1" max="20" data-setting="vecQueryMessages"></div>
-                    <div><label>Newest always included</label><input class="text_pole" type="number" min="0" max="50" data-setting="vecRecentAlways"></div>
-                </div>
-                <label class="checkbox_label"><input type="checkbox" data-setting="vecIncludeNpcs"> <span>Add side characters' memories when they're mentioned</span></label>
-                <label>Side character memories recalled</label>
-                <input class="text_pole" type="number" min="1" max="50" data-setting="vecNpcTopK">
-
-                <label>Injection position</label>
-                <select class="text_pole" data-setting="injectPosition">
-                    <option value="in_chat">In chat at depth</option>
-                    <option value="chat_top">Top of chat history</option>
-                    <option value="after_main">After the main prompt / story string</option>
-                    <option value="before_main">Before the main prompt</option>
-                </select>
-                <div class="mc-grid">
-                    <div id="mc_inject_depth_row"><label>Depth</label><input class="text_pole" type="number" min="0" max="100" data-setting="injectDepth"></div>
-                    <div><label>Role</label>
-                        <select class="text_pole" data-setting="injectRole">
-                            <option value="system">System</option><option value="user">User</option><option value="assistant">Assistant</option>
-                        </select>
-                    </div>
-                </div>
-                <label>Injection template <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="injectTemplate" title="Reset"></i></label>
-                <textarea class="text_pole textarea_compact" rows="4" data-setting="injectTemplate"></textarea>
-                <small><code>{{character}}</code>, <code>{{memories}}</code></small>
-
+                <label>Minimum similarity</label>
+                <input class="text_pole" type="number" min="0" max="1" step="0.05" data-setting="vecThreshold">
                 <div class="mc-buttons">
                     <button id="mc_test_vec" class="menu_button"><i class="fa-solid fa-vial"></i> Test embeddings</button>
                     <button id="mc_reindex" class="menu_button"><i class="fa-solid fa-diagram-project"></i> Re-vectorize</button>
@@ -232,11 +270,15 @@
 
                 <label>Memory extraction prompt <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="extractPrompt" title="Reset"></i></label>
                 <textarea class="text_pole textarea_compact" rows="10" data-setting="extractPrompt"></textarea>
-                <small><code>{{cast}}</code>, <code>{{known}}</code>, <code>{{passage}}</code>, <code>{{npc_rule}}</code>, <code>{{user_rule}}</code>, <code>{{user}}</code>, <code>{{char}}</code>. The reply must be JSON shaped like the default prompt asks.</small>
+                <small><code>{{cast}}</code>, <code>{{known}}</code>, <code>{{threads}}</code>, <code>{{passage}}</code>, <code>{{npc_rule}}</code>, <code>{{user_rule}}</code>, <code>{{user}}</code>, <code>{{char}}</code>. The reply must be JSON shaped like the default prompt asks.</small>
 
                 <label>Merge prompt <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="consolidatePrompt" title="Reset"></i></label>
                 <textarea class="text_pole textarea_compact" rows="8" data-setting="consolidatePrompt"></textarea>
                 <small><code>{{character}}</code>, <code>{{memories}}</code>, <code>{{target}}</code></small>
+
+                <label>Overview prompt <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="digestPrompt" title="Reset"></i></label>
+                <textarea class="text_pole textarea_compact" rows="8" data-setting="digestPrompt"></textarea>
+                <small><code>{{character}}</code>, <code>{{previous}}</code>, <code>{{memories}}</code>, <code>{{words}}</code>. The reply is used as plain text.</small>
 
                 <label class="checkbox_label"><input type="checkbox" data-setting="debug"> <span>Debug logging (browser console)</span></label>
             </details>

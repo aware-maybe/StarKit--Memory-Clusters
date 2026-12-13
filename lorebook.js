@@ -63,11 +63,24 @@ export async function loadBook(name) {
     return data;
 }
 
+const writeQueues = new Map();
+
 /**
  * Load a book, let fn change it, save it immediately.
  * fn may be async; its return value is passed through.
+ *
+ * SillyTavern's World Info cache returns a fresh copy on every read, so two
+ * overlapping read-change-save cycles would overwrite each other's changes.
+ * Writes to the same book are therefore queued and run one at a time.
+ * fn must not call mutateBook itself.
  */
-export async function mutateBook(name, fn) {
+export function mutateBook(name, fn) {
+    const run = (writeQueues.get(name) || Promise.resolve()).then(() => mutateNow(name, fn));
+    writeQueues.set(name, run.catch(() => {}));
+    return run;
+}
+
+async function mutateNow(name, fn) {
     const ctx = SillyTavern.getContext();
     const data = (await loadBook(name)) || { entries: {} };
     const result = await fn(data);

@@ -29,15 +29,16 @@ import {
 } from './connectionutil.js';
 import * as Vec from './embeddings.js';
 import * as Lore from './lorebook.js';
+import * as Smart from './smartrecall.js';
 
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
-const ACTIVATION = Object.freeze({ KEYWORD: 'keyword', VECTOR: 'vector' });
+const ACTIVATION = Object.freeze({ KEYWORD: 'keyword', VECTOR: 'vector', SMART: 'smart' });
 const KIND = Object.freeze({ CARD: 'card', NPC: 'npc', USER: 'user' });
 
 const TUNING = Object.freeze({
@@ -51,7 +52,10 @@ const TUNING = Object.freeze({
     verifyDelay: 800,              // debounce for edits / deletions / swipes
     recallTimeout: 20_000,         // ms before vector recall gives up and uses recent memories
     maxMemoryWords: 60,
-    maxKeys: 5,
+    maxKeys: 6,
+    maxEntities: 8,
+    maxThreads: 25,           // existing thread names shown to the extractor
+    digestSourceMax: 120,     // memories sent when writing an overview
     commentPreview: 60,
     topDepth: 10_000,
 });
@@ -67,6 +71,79 @@ const DEFAULT_SYSTEM_PROMPT =
     'strictly from that character\'s own point of view. You reply with valid JSON only: no preamble, no commentary, no markdown.';
 
 const DEFAULT_EXTRACT_PROMPT = `<cast>
+{{cast}}
+</cast>
+
+<what_each_character_already_knows>
+{{known}}
+</what_each_character_already_knows>
+
+<existing_story_threads>
+{{threads}}
+</existing_story_threads>
+
+<new_passage>
+{{passage}}
+</new_passage>
+
+Update each character's personal memory using ONLY the new_passage.
+
+A character learns something only if they:
+- experienced or did it themselves,
+- witnessed it (they were present and could see or hear it), or
+- were told it (someone said it to them, they overheard it, or they read it).
+
+A character does NOT learn:
+- events that happened while they were absent, asleep, unconscious, or out of earshot;
+- another character's private thoughts, feelings or plans that were never said aloud or shown;
+- narration only the reader can see (scenes elsewhere, hidden motives, foreshadowing).
+
+Secrets and lies: if a character was told something untrue or one-sided, record that they were told it (for example "Bryn told Mara the vault was empty"), never as plain fact. A secret stays with only the characters who know it.
+
+{{npc_rule}}
+{{user_rule}}
+
+Write each memory as one short sentence in third person, past tense, at most 35 words, naming people instead of using "you" or "I". One fact per memory. Skip small talk and anything already listed under what_each_character_already_knows unless it changed. When several characters learn the same thing, write a separate memory for each of them, phrased from their own position.
+
+For each memory also give:
+- importance: 1 to 10, how much it will matter to that character later. 1-3 small details; 4-6 useful facts; 7-8 plans, promises, debts, injuries, discoveries; 9-10 betrayals, deaths, deep secrets, life-changing events, or a real change in a relationship.
+- thread: the storyline it belongs to, as a short name of 2-5 words. Reuse a name from existing_story_threads whenever it fits; only invent a new one for a genuinely new storyline.
+- entities: the named people, places, objects and groups it involves, each with the nicknames, titles or descriptions the story uses for them (for example {"name":"Gorin","aliases":["the guard","old Gorin"]}).
+- keys: 3-6 search words, including synonyms and related words a later scene might use (for example "sword, blade, weapon").
+Also list in active_threads every storyline that is active in this passage.
+
+Reply with JSON only, in this shape:
+{"active_threads":["<thread name>"],"memories":[{"character":"<exact name>","how":"experienced|witnessed|told","source":"<who told them, or empty>","memory":"<the memory>","importance":5,"thread":"<thread name>","entities":[{"name":"<name>","aliases":["<alias>"]}],"keys":["<search words>"]}]}
+If nobody learned anything new, still list active_threads and reply with an empty memories list.`;
+
+const DEFAULT_CONSOLIDATE_PROMPT = `<memories_of_{{character}}>
+{{memories}}
+</memories_of_{{character}}>
+
+These are memories belonging to {{character}}, oldest first, each with its storyline and importance (1-10). Merge them into at most {{target}} memories.
+
+Keep every distinct fact: names, places, promises, secrets, debts, relationships, who told {{character}} what, and anything {{character}} was told that may be untrue (keep it phrased as "was told"). Drop exact repeats and trivia. Prefer merging memories from the same storyline. Do not add anything that is not in the list. Write in third person, past tense, naming people explicitly. Each merged memory may be up to 60 words. Give each merged memory the highest importance of the memories it combines, and its storyline.
+
+Reply with JSON only, in this shape:
+{"memories":[{"memory":"<merged memory>","importance":5,"thread":"<storyline>","keys":["<3-6 search words>"]}]}`;
+
+const DEFAULT_DIGEST_PROMPT = `<previous_overview>
+{{previous}}
+</previous_overview>
+
+<memories_of_{{character}}>
+{{memories}}
+</memories_of_{{character}}>
+
+Write an updated overview of what {{character}} knows: the most important facts, relationships, promises, secrets and unresolved situations in {{character}}'s story so far, using only the previous overview and the memories above (importance 1-10 in brackets). Keep what still holds from the previous overview and update what changed. Write in third person from {{character}}'s point of knowledge, at most {{words}} words, as plain prose. Never add anything that is not in the text above. Reply with the overview only.`;
+
+const DEFAULT_ENTRY_TEMPLATE = '[{{character}}\'s memory] {{memory}}';
+
+const DEFAULT_INJECT_TEMPLATE = `[Memories of {{character}}: only things {{character}} personally experienced, witnessed or was told. {{character}} knows nothing else about past events beyond these and what is in the current scene.]
+{{digest}}
+{{memories}}`;
+
+const LEGACY_EXTRACT_PROMPT_V1 = `<cast>
 {{cast}}
 </cast>
 
@@ -101,7 +178,7 @@ Reply with JSON only, in this shape:
 {"memories":[{"character":"<exact name>","how":"experienced|witnessed|told","source":"<who told them, or empty>","memory":"<the memory>","keys":["<2-4 short keywords: names, places, objects>"]}]}
 If nobody learned anything new, reply {"memories":[]}`;
 
-const DEFAULT_CONSOLIDATE_PROMPT = `<memories_of_{{character}}>
+const LEGACY_CONSOLIDATE_PROMPT_V1 = `<memories_of_{{character}}>
 {{memories}}
 </memories_of_{{character}}>
 
@@ -112,9 +189,7 @@ Keep every distinct fact: names, places, promises, secrets, debts, relationships
 Reply with JSON only, in this shape:
 {"memories":[{"memory":"<merged memory>","keys":["<2-4 short keywords>"]}]}`;
 
-const DEFAULT_ENTRY_TEMPLATE = '[{{character}}\'s memory] {{memory}}';
-
-const DEFAULT_INJECT_TEMPLATE = `[Memories of {{character}}: only things {{character}} personally experienced, witnessed or was told. {{character}} knows nothing else about past events beyond these and what is in the current scene.]
+const LEGACY_INJECT_TEMPLATE_V1 = `[Memories of {{character}}: only things {{character}} personally experienced, witnessed or was told. {{character}} knows nothing else about past events beyond these and what is in the current scene.]
 {{memories}}`;
 
 // ─── Settings ────────────────────────────────────────────────────────
@@ -136,6 +211,8 @@ const defaultSettings = Object.freeze({
     // Who gets memories
     trackNpcs: true,
     trackUser: false,
+    excludedCards: [],          // avatar names of cards that get no memories (narrators)
+    confirmDelete: true,
 
     // Lorebook
     bookMode: 'per_chat',       // 'per_chat' | 'fixed'
@@ -172,6 +249,24 @@ const defaultSettings = Object.freeze({
     injectRole: 'system',
     injectTemplate: DEFAULT_INJECT_TEMPLATE,
 
+    // Smart recall (no embeddings)
+    smartWeightRelevance: 1.0,
+    smartWeightEntities: 0.8,
+    smartWeightThread: 0.6,
+    smartWeightImportance: 0.5,
+    smartWeightRecency: 0.3,
+    smartHalfLife: 25,          // memories until the recency bonus halves
+    threadWindow: 2,            // recent batches whose storylines count as active
+    alwaysImportance: 9,        // always recall memories rated this high (0 = off)
+    alwaysMax: 4,
+
+    // Overview per character
+    digestEnabled: true,
+    digestMinMemories: 8,
+    digestEvery: 12,            // new memories before the overview is rewritten
+    digestWords: 200,
+    digestPrompt: DEFAULT_DIGEST_PROMPT,
+
     // LLM connection (same keys as Summaryception's connectionutil)
     connectionSource: SOURCE.DEFAULT,
     connectionProfileId: '',
@@ -197,6 +292,11 @@ function getSettings() {
     for (const k of Object.keys(defaultSettings)) {
         if (s[k] === undefined) s[k] = structuredClone(defaultSettings[k]);
     }
+    // Settings saved with an older default prompt move to the new default.
+    if (s.extractPrompt === LEGACY_EXTRACT_PROMPT_V1) s.extractPrompt = DEFAULT_EXTRACT_PROMPT;
+    if (s.consolidatePrompt === LEGACY_CONSOLIDATE_PROMPT_V1) s.consolidatePrompt = DEFAULT_CONSOLIDATE_PROMPT;
+    if (s.injectTemplate === LEGACY_INJECT_TEMPLATE_V1) s.injectTemplate = DEFAULT_INJECT_TEMPLATE;
+    if (!Array.isArray(s.excludedCards)) s.excludedCards = [];
     return s;
 }
 
@@ -306,7 +406,12 @@ function getCards() {
     } else if (ctx.characterId !== undefined && ctx.characters[ctx.characterId]) {
         list = [ctx.characters[ctx.characterId]];
     }
-    return list.map(c => ({ key: `card:${avatarBase(c.avatar)}`, name: c.name, filter: avatarBase(c.avatar), kind: KIND.CARD }));
+    return list.map(cardInfo);
+}
+
+function cardInfo(c) {
+    const filter = avatarBase(c.avatar);
+    return { key: `card:${filter}`, name: c.name, filter, kind: KIND.CARD, excluded: getSettings().excludedCards.includes(filter) };
 }
 
 function userName() {
@@ -323,8 +428,7 @@ function currentSpeakerCard() {
     const ctx = SillyTavern.getContext();
     const chId = ctx.groupId && draftedChId !== null ? draftedChId : ctx.characterId;
     const c = ctx.characters?.[chId];
-    if (!c) return null;
-    return { key: `card:${avatarBase(c.avatar)}`, name: c.name, filter: avatarBase(c.avatar), kind: KIND.CARD };
+    return c ? cardInfo(c) : null;
 }
 
 // ─── Lorebook ────────────────────────────────────────────────────────
@@ -396,7 +500,26 @@ async function forkIfCopied() {
 
 /** All memory entries this extension wrote in a book. */
 function ourEntries(data) {
-    return Object.values(data?.entries || {}).filter(e => e?.memClusters?.charKey);
+    return Object.values(data?.entries || {}).filter(e => e?.memClusters?.charKey && !e.memClusters.digest);
+}
+
+/** Overview entries (one per character at most). */
+function digestEntries(data) {
+    return Object.values(data?.entries || {}).filter(e => e?.memClusters?.digest);
+}
+
+function digestFor(data, charKey) {
+    return digestEntries(data).find(e => e.memClusters.charKey === charKey) || null;
+}
+
+function renderDigest(character, text) {
+    return `[What ${character} knows overall] ${text}`;
+}
+
+/** Overview text, or the content if edited by hand. */
+function digestText(e) {
+    const m = e.memClusters;
+    return e.content === renderDigest(m.character, m.text) || !e.content ? m.text : e.content;
 }
 
 /** Story-order sort key: when the memory (or a merged entry's oldest source) was made. */
@@ -432,6 +555,22 @@ function entryKeys(c, keys, memory) {
     return clean;
 }
 
+function cleanEntities(list) {
+    return (Array.isArray(list) ? list : [])
+        .map(x => (typeof x === 'string' ? { name: x, aliases: [] } : x))
+        .filter(x => x && typeof x.name === 'string' && x.name.trim())
+        .map(x => ({
+            name: x.name.trim().slice(0, 60),
+            aliases: (Array.isArray(x.aliases) ? x.aliases : []).map(a => String(a).trim()).filter(a => a && a.length <= 60).slice(0, 5),
+        }))
+        .slice(0, TUNING.maxEntities);
+}
+
+function clampImportance(v) {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) ? Math.min(10, Math.max(1, n)) : 5;
+}
+
 function entryFields(c, mem, batchId, extraMeta = {}) {
     const s = getSettings();
     const memory = String(mem.memory).trim();
@@ -446,7 +585,7 @@ function entryFields(c, mem, batchId, extraMeta = {}) {
         selectiveLogic: 0,
         constant: isCard && !!s.cardConstant,
         vectorized: !!s.markVectorized,
-        disable: s.activation === ACTIVATION.VECTOR,
+        disable: s.activation !== ACTIVATION.KEYWORD,
         position: Number(s.wiPosition),
         depth: Number(s.wiDepth),
         role: Number(s.wiRole),
@@ -464,6 +603,9 @@ function entryFields(c, mem, batchId, extraMeta = {}) {
             source: mem.source ? String(mem.source).slice(0, 60) : '',
             memory,
             keys,
+            importance: clampImportance(mem.importance),
+            thread: typeof mem.thread === 'string' ? mem.thread.trim().slice(0, 60) : '',
+            entities: cleanEntities(mem.entities),
             created: Date.now(),
             ...extraMeta,
         },
@@ -478,17 +620,18 @@ async function applyActivationSettings() {
     if (!store?.bookName || !Lore.bookExists(store.bookName)) return;
     const s = getSettings();
     await Lore.mutateBook(store.bookName, (data) => {
-        for (const e of ourEntries(data)) {
-            e.disable = s.activation === ACTIVATION.VECTOR;
-            e.vectorized = !!s.markVectorized;
-            if (e.memClusters.kind === KIND.CARD) e.constant = !!s.cardConstant;
+        for (const e of [...ourEntries(data), ...digestEntries(data)]) {
+            e.disable = s.activation !== ACTIVATION.KEYWORD || (!!e.memClusters.digest && !s.digestEnabled);
+            e.vectorized = !e.memClusters.digest && !!s.markVectorized;
+            if (e.memClusters.digest) e.constant = true;
+            else if (e.memClusters.kind === KIND.CARD) e.constant = !!s.cardConstant;
             e.position = Number(s.wiPosition);
             e.depth = Number(s.wiDepth);
             e.role = Number(s.wiRole);
             e.order = Number(s.wiOrder);
         }
     });
-    if (s.activation !== ACTIVATION.VECTOR) clearInjection();
+    if (s.activation === ACTIVATION.KEYWORD) clearInjection();
 }
 
 // ─── LLM calls (retry + timeout, after Summaryception) ───────────────
@@ -654,7 +797,17 @@ function parseMemories(raw) {
             source: typeof m.source === 'string' ? m.source.trim() : '',
             memory: m.memory.trim().split(/\s+/).slice(0, TUNING.maxMemoryWords).join(' '),
             keys: Array.isArray(m.keys) ? m.keys : (typeof m.keys === 'string' ? m.keys.split(',') : []),
+            importance: m.importance,
+            thread: typeof m.thread === 'string' ? m.thread : '',
+            entities: m.entities,
         }));
+}
+
+/** The storylines the extractor marked active in this passage. */
+function parseActiveThreads(raw) {
+    const v = parseJsonLoose(raw);
+    const list = Array.isArray(v?.active_threads) ? v.active_threads : [];
+    return [...new Set(list.filter(t => typeof t === 'string' && t.trim()).map(t => t.trim().slice(0, 60)))].slice(0, 8);
 }
 
 // ─── Memory extraction ───────────────────────────────────────────────
@@ -663,7 +816,7 @@ function parseMemories(raw) {
 function knownCast(data) {
     const s = getSettings();
     const cast = new Map();
-    for (const c of getCards()) cast.set(c.key, c);
+    for (const c of getCards()) if (!c.excluded) cast.set(c.key, c);
     if (s.trackUser) {
         const u = userName();
         cast.set(`user:${norm(u)}`, { key: `user:${norm(u)}`, name: u, kind: KIND.USER });
@@ -679,6 +832,8 @@ function resolveCharacter(name, cast) {
     const s = getSettings();
     const n = norm(name);
     if (IGNORED_NAMES.has(n)) return null;
+    // Narrator cards never get memories, even if the model names them.
+    if (getCards().some(c => c.excluded && (norm(c.name) === n || norm(c.name).split(' ')[0] === n))) return null;
     const list = [...cast.values()];
     let hit = list.find(c => norm(c.name) === n);
     if (!hit) hit = list.find(c => c.kind === KIND.CARD && norm(c.name).split(' ')[0] === n.split(' ')[0] && n.length > 2);
@@ -717,6 +872,10 @@ async function buildKnownBlock(cast, data, passage) {
             } catch (e) {
                 log('Relevant-memory lookup failed, using recent ones:', e?.message);
             }
+        } else if (n && mine.length > n) {
+            const ranked = Smart.rankByText(mine.map(e => ({ id: e.uid, text: `${entryMemory(e)} ${(e.memClusters.keys || []).join(' ')}` })), passage, Math.ceil(n / 2));
+            const ids = new Set([...ranked.map(r => r.id), ...mine.slice(-Math.floor(n / 2)).map(e => e.uid)]);
+            picked = mine.filter(e => ids.has(e.uid));
         }
         const lines = picked.map(e => `- ${entryMemory(e)}`).join('\n') || '(nothing yet)';
         blocks.push(`### ${c.name}${c.kind === KIND.NPC ? ' (side character)' : ''}\n${lines}`);
@@ -731,11 +890,24 @@ function castBlock(cast, passage) {
         else if (c.kind === KIND.USER) lines.push(`- ${c.name} (the user's character)`);
         else if (mentions(passage, c.name)) lines.push(`- ${c.name} (side character)`);
     }
+    for (const c of getCards()) {
+        if (c.excluded) lines.push(`- ${c.name} (narrator or storyteller; does not get memories)`);
+    }
     if (!getSettings().trackUser) lines.push(`- ${userName()} (the user's character; does not get memories)`);
     return lines.join('\n');
 }
 
-function buildExtractPrompt(cast, known, passage) {
+/** Storyline names already in use, most recent first, so the extractor reuses them. */
+function existingThreads(data) {
+    const store = getStore();
+    const seen = new Map();
+    const add = (t) => { const k = norm(t); if (k && !seen.has(k)) seen.set(k, t); };
+    for (const b of [...(store?.batches || [])].sort((a, b) => b.end - a.end)) for (const t of b.activeThreads || []) add(t);
+    for (const e of ourEntries(data).sort(byStoryOrder).reverse()) if (e.memClusters.thread) add(e.memClusters.thread);
+    return [...seen.values()].slice(0, TUNING.maxThreads);
+}
+
+function buildExtractPrompt(cast, known, passage, threads = []) {
     const s = getSettings();
     const user = userName();
     const npcRule = s.trackNpcs
@@ -748,6 +920,7 @@ function buildExtractPrompt(cast, known, passage) {
         cast: castBlock(cast, passage),
         known,
         passage,
+        threads: threads.length ? threads.map(t => `- ${t}`).join('\n') : '(none yet)',
         npc_rule: npcRule,
         user_rule: userRule,
         user,
@@ -782,7 +955,7 @@ async function processRange(start, end) {
     const data = await Lore.loadBook(bookName);
     const cast = knownCast(data);
     const known = await buildKnownBlock(cast, data, passage);
-    const prompt = buildExtractPrompt(cast, known, passage);
+    const prompt = buildExtractPrompt(cast, known, passage, existingThreads(data));
     log('Extract prompt:', prompt);
 
     setStatus(`Reading messages ${start + 1}–${end + 1}…`);
@@ -797,6 +970,7 @@ async function processRange(start, end) {
         return false;
     }
 
+    batch.activeThreads = parseActiveThreads(raw);
     const touched = new Set();
     let added = 0;
     await Lore.mutateBook(bookName, async (bookData) => {
@@ -820,6 +994,9 @@ async function processRange(start, end) {
 
     for (const key of touched) {
         await maybeConsolidate(bookName, key).catch(e => console.warn(LOG, 'Consolidation failed:', e));
+    }
+    for (const key of touched) {
+        await maybeUpdateDigest(bookName, key).catch(e => console.warn(LOG, 'Overview update failed:', e));
     }
     await indexCharacters(bookName, [...touched]);
     return true;
@@ -853,7 +1030,7 @@ async function maybeConsolidate(bookName, charKey) {
         character: meta0.character,
         char: meta0.character,
         target,
-        memories: pool.map((e, i) => `${i + 1}. ${e.memClusters.memory}`).join('\n'),
+        memories: pool.map((e, i) => `${i + 1}. ${e.memClusters.memory} (storyline: ${e.memClusters.thread || 'none'}; importance: ${e.memClusters.importance || 5})`).join('\n'),
     });
     setStatus(`Consolidating ${meta0.character}'s memories…`);
     const raw = await callLLM(s.systemPrompt || DEFAULT_SYSTEM_PROMPT, prompt);
@@ -863,7 +1040,7 @@ async function maybeConsolidate(bookName, charKey) {
     // Flattened originals, so a rollback can restore exactly what survives.
     const sources = pool.flatMap(e => e.memClusters.sources?.length
         ? e.memClusters.sources
-        : [{ sid: e.memClusters.id, batchId: e.memClusters.batchId, memory: e.memClusters.memory, keys: e.memClusters.keys, how: e.memClusters.how, source: e.memClusters.source, created: e.memClusters.created }]);
+        : [{ sid: e.memClusters.id, batchId: e.memClusters.batchId, memory: e.memClusters.memory, keys: e.memClusters.keys, how: e.memClusters.how, source: e.memClusters.source, created: e.memClusters.created, importance: e.memClusters.importance, thread: e.memClusters.thread, entities: e.memClusters.entities }]);
     const newest = sources.reduce((a, b) => (b.created > a.created ? b : a), sources[0]);
     const c = { key: charKey, name: meta0.character, kind: meta0.kind, filter: pool[0].characterFilter?.names?.[0] || charKey.replace(/^card:/, '') };
 
@@ -871,11 +1048,102 @@ async function maybeConsolidate(bookName, charKey) {
         for (const e of pool) {
             if (Lore.isOurs(bookData.entries[e.uid], e.memClusters.id)) delete bookData.entries[e.uid];
         }
+        const maxImportance = Math.max(...pool.map(e => e.memClusters.importance || 5));
+        const threadCounts = new Map();
+        for (const e of pool) if (e.memClusters.thread) threadCounts.set(e.memClusters.thread, (threadCounts.get(e.memClusters.thread) || 0) + 1);
+        const commonThread = [...threadCounts].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+        const entities = [];
+        const seenEnt = new Set();
+        for (const e of pool) for (const ent of e.memClusters.entities || []) {
+            if (!seenEnt.has(norm(ent.name))) { seenEnt.add(norm(ent.name)); entities.push(ent); }
+        }
         for (const m of merged.slice(0, target)) {
-            await Lore.addEntry(bookData, entryFields(c, { ...m, how: 'experienced' }, newest.batchId, { sources, consolidated: true }));
+            await Lore.addEntry(bookData, entryFields(c, {
+                ...m,
+                how: 'experienced',
+                importance: m.importance ?? maxImportance,
+                thread: m.thread || commonThread,
+                entities,
+            }, newest.batchId, { sources, consolidated: true }));
         }
     });
     notify('info', `Merged ${pool.length} of ${meta0.character}'s oldest memories into ${Math.min(merged.length, target)}.`);
+}
+
+// ─── Overview per character ──────────────────────────────────────────
+
+/**
+ * Keep a short overview of everything a character knows, rewritten after
+ * enough new memories. Recall always sends it, so the character keeps the big
+ * picture even when the search misses something.
+ */
+async function maybeUpdateDigest(bookName, charKey, { force = false } = {}) {
+    const s = getSettings();
+    if (!s.digestEnabled) return false;
+    const data = await Lore.loadBook(bookName);
+    const mine = ourEntries(data).filter(e => e.memClusters.charKey === charKey).sort(byStoryOrder);
+    if (!mine.length || (!force && mine.length < Number(s.digestMinMemories))) return false;
+    const old = digestFor(data, charKey);
+    const since = old?.memClusters.updatedAt || 0;
+    const newer = mine.filter(e => orderKey(e) > since);
+    if (old && !force && newer.length < Math.max(1, Number(s.digestEvery) || 1)) return false;
+
+    let pick = old && !force ? newer : mine;
+    if (pick.length > TUNING.digestSourceMax) {
+        const keep = new Set([...pick].sort((a, b) => (b.memClusters.importance || 5) - (a.memClusters.importance || 5)).slice(0, TUNING.digestSourceMax).map(e => e.uid));
+        pick = pick.filter(e => keep.has(e.uid));
+    }
+    const meta0 = mine[0].memClusters;
+    const prompt = fill(s.digestPrompt || DEFAULT_DIGEST_PROMPT, {
+        character: meta0.character,
+        char: meta0.character,
+        previous: old && !force ? digestText(old) : '(none yet)',
+        memories: pick.map(e => `- [${e.memClusters.importance || 5}] ${entryMemory(e)}`).join('\n'),
+        words: Number(s.digestWords) || 200,
+    });
+    setStatus(`Writing ${meta0.character}'s overview…`);
+    const raw = await callLLM(s.systemPrompt || DEFAULT_SYSTEM_PROMPT, prompt);
+    const text = stripReasoning(raw).replace(/^```\w*|```$/g, '').trim().split(/\s+/).slice(0, Math.round((Number(s.digestWords) || 200) * 1.5)).join(' ');
+    if (!text) return false;
+
+    const c = { key: charKey, name: meta0.character, kind: meta0.kind, filter: mine[0].characterFilter?.names?.[0] };
+    await Lore.mutateBook(bookName, async (bookData) => {
+        for (const e of digestEntries(bookData)) if (e.memClusters.charKey === charKey) delete bookData.entries[e.uid];
+        const fields = {
+            comment: `🧠 ${c.name}: overview`,
+            content: renderDigest(c.name, text),
+            key: [c.name],
+            keysecondary: [],
+            constant: true,
+            disable: s.activation !== ACTIVATION.KEYWORD,
+            position: Number(s.wiPosition),
+            depth: Number(s.wiDepth),
+            role: Number(s.wiRole),
+            order: Number(s.wiOrder) - 1,
+            excludeRecursion: true,
+            preventRecursion: true,
+            addMemo: true,
+            memClusters: { id: newId(), digest: true, charKey, character: c.name, kind: c.kind, text, updatedAt: Math.max(...mine.map(orderKey)), created: Date.now() },
+        };
+        if (c.kind === KIND.CARD && c.filter) fields.characterFilter = { isExclude: false, names: [c.filter], tags: [] };
+        await Lore.addEntry(bookData, fields);
+    });
+    log(`Overview written for ${c.name}`);
+    return true;
+}
+
+/** Write overviews for characters that should have one but don't (after a rollback or deletion). */
+async function refreshMissingDigests(bookName) {
+    const s = getSettings();
+    if (!s.digestEnabled || !bookName || !Lore.bookExists(bookName)) return;
+    const data = await Lore.loadBook(bookName);
+    const counts = new Map();
+    for (const e of ourEntries(data)) counts.set(e.memClusters.charKey, (counts.get(e.memClusters.charKey) || 0) + 1);
+    for (const [key, n] of counts) {
+        if (n >= Number(s.digestMinMemories) && !digestFor(data, key)) {
+            await maybeUpdateDigest(bookName, key).catch(e => console.warn(LOG, 'Overview update failed:', e));
+        }
+    }
 }
 
 // ─── Verification & rollback ─────────────────────────────────────────
@@ -930,11 +1198,13 @@ async function removeBatchEntries(bookName, batchIds) {
         // 1. Remove entries from undone batches. A merged entry goes if any of its
         //    sources was undone; its surviving sources come back unmerged.
         const toRestore = new Map();   // sid -> { c, src }
+        const removedKeys = new Set();
         for (const e of ourEntries(data)) {
             const m = e.memClusters;
             const hit = batchIds.has(m.batchId) || (m.sources || []).some(src => batchIds.has(src.batchId));
             if (!hit) continue;
             delete data.entries[e.uid];
+            removedKeys.add(m.charKey);
             const c = { key: m.charKey, name: m.character, kind: m.kind, filter: e.characterFilter?.names?.[0] };
             for (const src of m.sources || []) {
                 if (batchIds.has(src.batchId)) continue;
@@ -942,6 +1212,9 @@ async function removeBatchEntries(bookName, batchIds) {
                 if (!toRestore.has(sid)) toRestore.set(sid, { c, src });
             }
         }
+        // Overviews of affected characters may mention undone facts: drop them; they are rewritten later.
+        const affected = new Set([...toRestore.values()].map(x => x.c.key));
+        for (const e of digestEntries(data)) if (affected.has(e.memClusters.charKey) || removedKeys.has(e.memClusters.charKey)) delete data.entries[e.uid];
         // 2. Restore each surviving original once, unless an identical memory is still there.
         const present = new Set(ourEntries(data).map(e => `${e.memClusters.charKey}|${norm(e.memClusters.memory)}`));
         const ordered = [...toRestore.values()].sort((a, b) => (a.src.created || 0) - (b.src.created || 0));
@@ -1054,7 +1327,7 @@ async function runUpdate({ force = false } = {}) {
         await verifyHistory();
         let plan = planWork({ includeHeld: force });
         const store = getStore();
-        if (!plan.ranges.length) return;
+        if (!plan.ranges.length) { await refreshMissingDigests(store?.bookName); return; }
         const hasGaps = plan.ranges.some(r => r.gap);
         if (!force && !hasGaps && plan.tailTurns < Math.max(1, Number(s.turnsPerUpdate) || 1)) return;
 
@@ -1080,6 +1353,7 @@ async function runUpdate({ force = false } = {}) {
             done++;
         }
         if (done > 1) notify('info', `Read ${done} batches for memories.`);
+        if (!failed && currentChatId() === chatId) await refreshMissingDigests(getStore()?.bookName);
         if (failed) log('Stopped after a failed batch; will retry on the next update.');
     } catch (e) {
         if (e?.message === ABORTED) notify('warning', 'Memory update stopped.');
@@ -1169,17 +1443,62 @@ function withTimeout(p, ms) {
     return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('recall timed out')), ms))]);
 }
 
-/** Pick a character's memories for this moment: best matches plus the newest few, in story order. */
+/** Storylines active in the most recent batches. */
+function activeThreadSet() {
+    const store = getStore();
+    const n = Math.max(1, Number(getSettings().threadWindow) || 1);
+    const recent = [...(store?.batches || [])].sort((a, b) => b.end - a.end).slice(0, n);
+    return new Set(recent.flatMap(b => b.activeThreads || []).map(t => Smart.normText(t).trim()));
+}
+
+/**
+ * Pick a character's memories for this moment: the newest few, the most
+ * important ones, and the best matches (smart or vector), in story order.
+ */
 async function recallFor(c, entries, query, topK, recentN) {
     const s = getSettings();
     const mine = entries.filter(e => e.memClusters.charKey === c.key).sort(byStoryOrder);
     if (!mine.length) return [];
-    const ids = new Set(mine.slice(-recentN).map(e => e.uid));
-    try {
-        const ranked = await withTimeout(Vec.rankItems(s, collectionKey(c.key), mine.map(e => ({ id: e.uid, text: entryMemory(e) })), query, topK, Number(s.vecThreshold) || 0), TUNING.recallTimeout);
-        for (const r of ranked) ids.add(r.id);
-    } catch (e) {
-        console.warn(LOG, `Recall for ${c.name} fell back to recent memories:`, e?.message || e);
+    const ids = new Set(recentN > 0 ? mine.slice(-recentN).map(e => e.uid) : []);
+    const always = Number(s.alwaysImportance) || 0;
+    if (always > 0) {
+        for (const e of mine.filter(x => (x.memClusters.importance || 0) >= always).slice(-Math.max(0, Number(s.alwaysMax) || 0))) ids.add(e.uid);
+    }
+
+    let picked = 0;
+    const take = (id) => { if (picked >= topK) return; if (!ids.has(id)) { ids.add(id); picked++; } };
+
+    if (s.activation === ACTIVATION.SMART) {
+        const ranked = Smart.rankSmart({
+            docs: mine.map(e => ({
+                id: e.uid,
+                text: `${entryMemory(e)} ${(e.memClusters.keys || []).join(' ')}`,
+                entities: (e.memClusters.entities || []).map(x => [x.name, ...(x.aliases || [])]),
+                importance: e.memClusters.importance,
+                thread: e.memClusters.thread,
+                order: orderKey(e),
+            })),
+            query,
+            activeThreads: activeThreadSet(),
+            weights: {
+                relevance: s.smartWeightRelevance,
+                entities: s.smartWeightEntities,
+                thread: s.smartWeightThread,
+                importance: s.smartWeightImportance,
+                recency: s.smartWeightRecency,
+            },
+            halfLife: s.smartHalfLife,
+            ownerNames: [c.name],
+        });
+        log(`Smart recall for ${c.name}:`, ranked.slice(0, topK).map(r => `${r.id}:${r.score.toFixed(2)}`).join(' '));
+        for (const r of ranked) take(r.id);
+    } else {
+        try {
+            const ranked = await withTimeout(Vec.rankItems(s, collectionKey(c.key), mine.map(e => ({ id: e.uid, text: entryMemory(e) })), query, topK + ids.size, Number(s.vecThreshold) || 0), TUNING.recallTimeout);
+            for (const r of ranked) take(r.id);
+        } catch (e) {
+            console.warn(LOG, `Recall for ${c.name} fell back to recent memories:`, e?.message || e);
+        }
     }
     return mine.filter(e => ids.has(e.uid));
 }
@@ -1209,28 +1528,32 @@ async function buildRecallBlock(chat, speaker = currentSpeakerCard()) {
     const entries = ourEntries(data);
     if (!entries.length) return '';
     const query = recentQueryText(chat);
+    const topK = Number(s.vecTopK) || 8;
 
     const blocks = [];
     const add = (c, list) => {
-        if (!list.length) return;
-        blocks.push(fill(s.injectTemplate || DEFAULT_INJECT_TEMPLATE, {
-            character: c.name,
-            char: c.name,
-            memories: list.map(e => `- ${entryMemory(e)}`).join('\n'),
-        }));
+        const dg = s.digestEnabled ? digestFor(data, c.key) : null;
+        if (!list.length && !dg) return;
+        const digest = dg ? `Overview: ${digestText(dg)}` : '';
+        const memories = list.map(e => `- ${entryMemory(e)}`).join('\n');
+        let tpl = s.injectTemplate || DEFAULT_INJECT_TEMPLATE;
+        if (digest && !tpl.includes('{{digest}}')) tpl = tpl.replace('{{memories}}', '{{digest}}\n{{memories}}');
+        blocks.push(fill(tpl, { character: c.name, char: c.name, digest, memories }).replace(/\n\s*\n/g, '\n').trim());
     };
 
-    add(speaker, await recallFor(speaker, entries, query, Number(s.vecTopK) || 8, Number(s.vecRecentAlways) || 0));
+    // Narrator cards have no memories of their own: side characters take their place.
+    if (!speaker.excluded) add(speaker, await recallFor(speaker, entries, query, topK, Number(s.vecRecentAlways) || 0));
 
-    if (s.vecIncludeNpcs) {
+    if (s.vecIncludeNpcs || speaker.excluded) {
         const others = new Map();
         for (const e of entries) {
             const m = e.memClusters;
             if (m.charKey !== speaker.key && m.kind !== KIND.CARD && !others.has(m.charKey)) others.set(m.charKey, { key: m.charKey, name: m.character, kind: m.kind });
         }
+        const npcK = speaker.excluded ? topK : Number(s.vecNpcTopK) || 3;
         for (const c of others.values()) {
             if (!mentions(query, c.name)) continue;
-            add(c, await recallFor(c, entries, query, Number(s.vecNpcTopK) || 3, 1));
+            add(c, await recallFor(c, entries, query, npcK, 1));
         }
     }
     return blocks.join('\n\n');
@@ -1240,7 +1563,7 @@ async function buildRecallBlock(chat, speaker = currentSpeakerCard()) {
 globalThis.memoryClustersGenerateInterceptor = async function (chat, _contextSize, _abort, type) {
     const s = getSettings();
     try {
-        if (!s.enabled || s.activation !== ACTIVATION.VECTOR || type === 'quiet' || !hasChat()) {
+        if (!s.enabled || s.activation === ACTIVATION.KEYWORD || type === 'quiet' || !hasChat()) {
             clearInjection();
             return;
         }
@@ -1268,6 +1591,7 @@ async function rebuildChat() {
         const keys = [...new Set(ourEntries(data).map(e => e.memClusters.charKey))];
         await Lore.mutateBook(store.bookName, (d) => {
             for (const e of ourEntries(d)) if (ids.has(e.memClusters.batchId)) delete d.entries[e.uid];
+            for (const e of digestEntries(d)) if (keys.includes(e.memClusters.charKey)) delete d.entries[e.uid];
         });
         for (const k of keys) await Vec.purgeCollection(getSettings(), collectionKey(k));
     }
@@ -1281,10 +1605,31 @@ async function rebuildChat() {
 
 async function deleteMemory(uid) {
     const store = getStore();
-    if (!store?.bookName) return;
+    if (!store?.bookName || !Lore.bookExists(store.bookName)) return;
+    const ctx = SillyTavern.getContext();
+    const data = await Lore.loadBook(store.bookName);
+    const entry = data.entries[uid];
+    if (!entry?.memClusters) return;
+    const m = entry.memClusters;
+    const text = m.digest ? digestText(entry) : entryMemory(entry);
+
+    if (getSettings().confirmDelete) {
+        const html = `<h3>Delete this memory?</h3>
+            <p><b>${escapeHtml(m.character)}</b>${m.digest ? ' (overview)' : ''}:</p>
+            <blockquote class="mc-quote">${escapeHtml(text)}</blockquote>
+            <p class="mc-warning"><i class="fa-solid fa-triangle-exclamation"></i> This can't be undone. ${escapeHtml(m.character)} will no longer remember this${m.digest ? '' : `, and ${escapeHtml(m.character)}'s overview will be rewritten at the next update so it doesn't keep the fact either`}. If the messages it came from are read again (after an edit or a rebuild), it may come back.</p>`;
+        const ok = await ctx.callGenericPopup(html, ctx.POPUP_TYPE.CONFIRM, '', { okButton: 'Delete', cancelButton: 'Keep' });
+        if (!ok) return;
+    }
+
     await Lore.mutateBook(store.bookName, (d) => {
-        if (d.entries[uid]?.memClusters) delete d.entries[uid];
+        if (!d.entries[uid]?.memClusters) return;
+        delete d.entries[uid];
+        if (!m.digest) {
+            for (const e of digestEntries(d)) if (e.memClusters.charKey === m.charKey) delete d.entries[e.uid];
+        }
     });
+    toastr.success(`Deleted ${m.digest ? 'the overview' : 'a memory'} of ${m.character}: "${text.length > 80 ? text.slice(0, 80) + '…' : text}"`, TITLE, { timeOut: 4000 });
     updateUI();
 }
 
@@ -1305,7 +1650,7 @@ async function previewRecall() {
     if (!speaker) return;
     let text = '';
     try {
-        text = getSettings().activation === ACTIVATION.VECTOR ? await buildRecallBlock(ctx.chat, speaker) : '(Keyword mode: SillyTavern\'s World Info decides which entries activate.)';
+        text = getSettings().activation !== ACTIVATION.KEYWORD ? await buildRecallBlock(ctx.chat, speaker) : '(Keyword mode: SillyTavern\'s World Info decides which entries activate.)';
     } catch (e) {
         text = `Recall failed: ${e.message}`;
     }
@@ -1349,6 +1694,8 @@ function refreshConditionalUI() {
     $('.mc-vec-block').hide();
     $(`.mc-vec-block[data-source="${s.vecSource}"]`).show();
     $('.mc-only-vector').toggle(s.activation === ACTIVATION.VECTOR);
+    $('.mc-only-smart').toggle(s.activation === ACTIVATION.SMART);
+    $('.mc-only-recall').toggle(s.activation !== ACTIVATION.KEYWORD);
     $('.mc-only-keyword').toggle(s.activation === ACTIVATION.KEYWORD);
     $('.mc-only-fixed').toggle(s.bookMode === 'fixed');
     $('.mc-only-perchat').toggle(s.bookMode !== 'fixed');
@@ -1369,10 +1716,26 @@ function updateUI() {
     uiTimer = setTimeout(renderStatus, 150);
 }
 
+function renderCardToggles() {
+    const box = $('#mc_card_toggles');
+    if (!box.length) return;
+    const cards = hasChat() ? getCards() : [];
+    if (!cards.length) { box.html('<small>Open a chat to choose which cards keep memories.</small>'); return; }
+    box.html(cards.map(c => `
+        <label class="checkbox_label" title="Turn off for a narrator or storyteller card: it gets no memories of its own, and the side characters it plays are recalled instead.">
+            <input type="checkbox" class="mc-card-toggle" data-filter="${escapeHtml(c.filter)}" ${c.excluded ? '' : 'checked'}>
+            <span>Save memories for <b>${escapeHtml(c.name)}</b>${c.excluded ? ' <small>(narrator)</small>' : ''}</span>
+        </label>`).join('') +
+        (cards.every(c => c.excluded) && !getSettings().trackNpcs
+            ? '<small class="mc-warning"><i class="fa-solid fa-triangle-exclamation"></i> No card keeps memories and side characters are off, so nothing will be saved.</small>'
+            : ''));
+}
+
 async function renderStatus() {
     const status = $('#mc_status');
     const browser = $('#mc_browser');
     if (!status.length) return;
+    renderCardToggles();
     if (!hasChat()) {
         status.text('Open a chat to see its memories.');
         browser.empty();
@@ -1388,9 +1751,10 @@ async function renderStatus() {
     const groups = new Map();
     for (const e of entries) {
         const m = e.memClusters;
-        if (!groups.has(m.charKey)) groups.set(m.charKey, { name: m.character, kind: m.kind, list: [] });
+        if (!groups.has(m.charKey)) groups.set(m.charKey, { key: m.charKey, name: m.character, kind: m.kind, list: [] });
         groups.get(m.charKey).list.push(e);
     }
+    const threads = [...activeThreadSet()].length ? [...(store.batches || [])].sort((a, b) => b.end - a.end).slice(0, Math.max(1, Number(getSettings().threadWindow) || 1)).flatMap(b => b.activeThreads || []) : [];
     status.html(
         `Lorebook: <b>${escapeHtml(store.bookName || '(created on first update)')}</b><br>` +
         `Read: <b>${covered}</b> of ${chat.length} messages` +
@@ -1398,22 +1762,36 @@ async function renderStatus() {
         ` · Waiting: <b>${plan.tailTurns}</b> ${plan.tailTurns === 1 ? 'reply' : 'replies'}` +
         `${plan.ranges.some(r => r.gap) ? ', <b>changed messages</b> to re-read' : ''}<br>` +
         `Memories: <b>${entries.length}</b> across ${groups.size} ${groups.size === 1 ? 'character' : 'characters'}` +
-        `${getSettings().paused ? ' · <b>Paused</b>' : ''}`,
+        `${getSettings().paused ? ' · <b>Paused</b>' : ''}` +
+        `${threads.length ? `<br>Active storylines: ${[...new Set(threads)].map(escapeHtml).join(', ')}` : ''}`,
     );
+
+    // Keep open groups open and the scroll position where it was (re-rendering used to close them).
+    const openKeys = new Set(browser.find('details.mc-char[open]').map((_, el) => el.dataset.key).get());
+    const scroll = browser.scrollTop();
 
     const howIcon = { experienced: 'fa-person-running', witnessed: 'fa-eye', told: 'fa-comment' };
     const sorted = [...groups.values()].sort((a, b) => (a.kind === KIND.CARD ? -1 : 0) - (b.kind === KIND.CARD ? -1 : 0) || a.name.localeCompare(b.name));
-    browser.html(sorted.map(g => `
-        <details class="mc-char">
+    browser.html(sorted.map(g => {
+        const dg = digestFor(data, g.key);
+        return `
+        <details class="mc-char" data-key="${escapeHtml(g.key)}" ${openKeys.has(g.key) ? 'open' : ''}>
             <summary><b>${escapeHtml(g.name)}</b> <small>${g.kind === KIND.CARD ? 'card' : g.kind === KIND.USER ? 'you' : 'side character'} · ${g.list.length}</small></summary>
-            <ul>${g.list.sort(byStoryOrder).map(e => `
+            ${dg ? `<div class="mc-digest"><i class="fa-solid fa-book-open" title="Overview"></i> <span>${escapeHtml(digestText(dg))}</span> <i class="fa-solid fa-trash-can mc-del" data-uid="${dg.uid}" title="Delete this overview (it will be rewritten)"></i></div>` : ''}
+            <ul>${g.list.sort(byStoryOrder).map(e => {
+                const m = e.memClusters;
+                const info = `${m.how}${m.source ? ` by ${m.source}` : ''} · importance ${m.importance || 5}${m.thread ? ` · ${m.thread}` : ''}`;
+                return `
                 <li>
-                    <i class="fa-solid ${howIcon[e.memClusters.how] || 'fa-circle'}" title="${escapeHtml(e.memClusters.how)}${e.memClusters.source ? ` by ${escapeHtml(e.memClusters.source)}` : ''}"></i>
-                    <span>${escapeHtml(entryMemory(e))}${e.memClusters.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}</span>
+                    <i class="fa-solid ${howIcon[m.how] || 'fa-circle'}" title="${escapeHtml(info)}"></i>
+                    <span title="${escapeHtml(info)}">${escapeHtml(entryMemory(e))}${m.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}${(m.importance || 0) >= 8 ? ' <i class="fa-solid fa-star mc-important" title="important"></i>' : ''}</span>
                     <i class="fa-solid fa-trash-can mc-del" data-uid="${e.uid}" title="Delete this memory"></i>
-                </li>`).join('')}
+                </li>`;
+            }).join('')}
             </ul>
-        </details>`).join('') || '<small>No memories yet.</small>');
+        </details>`;
+    }).join('') || '<small>No memories yet.</small>');
+    browser.scrollTop(scroll);
 }
 
 function onSettingInput(el) {
@@ -1475,7 +1853,19 @@ function bindUI() {
         const sel = document.getElementById('mc_profile');
         populateProfileDropdown(sel, getSettings().connectionProfileId);
     });
-    $(document).on('click', '#mc_browser .mc-del', function () { deleteMemory(Number(this.dataset.uid)); });
+    $(document).on('click', '#mc_browser .mc-del', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        deleteMemory(Number(this.dataset.uid));
+    });
+    $(document).on('change', '#mc_card_toggles .mc-card-toggle', function () {
+        const s = getSettings();
+        const f = this.dataset.filter;
+        s.excludedCards = s.excludedCards.filter(x => x !== f);
+        if (!this.checked) s.excludedCards.push(f);
+        saveSettings();
+        updateUI();
+    });
     $(document).on('click', '.mc-reset-prompt', function () {
         const key = this.dataset.target;
         getSettings()[key] = defaultSettings[key];
@@ -1500,9 +1890,9 @@ function registerSlashCommands() {
             callback: async () => {
                 const ctx = SillyTavern.getContext();
                 const speaker = currentSpeakerCard() || getCards()[0];
-                return getSettings().activation === ACTIVATION.VECTOR && speaker ? await buildRecallBlock(ctx.chat, speaker) : '';
+                return getSettings().activation !== ACTIVATION.KEYWORD && speaker ? await buildRecallBlock(ctx.chat, speaker) : '';
             },
-            helpString: 'Memory Clusters: return the memories that would be recalled for the current character right now (vector mode).',
+            helpString: 'Memory Clusters: return the memories that would be recalled for the current character right now (vector and smart modes).',
         }));
         SlashCommandParser.addCommandObject(SlashCommand.fromProps({
             name: 'memories-pause',

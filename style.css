@@ -129,3 +129,25 @@ pre.mc-preview {
     max-height: 60vh;
     overflow-y: auto;
 }
+
+.memory-clusters-settings .mc-digest {
+    display: flex;
+    gap: 6px;
+    align-items: baseline;
+    margin: 4px 0 2px 6px;
+    padding: 4px 6px;
+    border-left: 3px solid var(--SmartThemeQuoteColor, #888);
+    font-style: italic;
+}
+
+.memory-clusters-settings .mc-digest span { flex: 1; }
+.memory-clusters-settings .mc-important { color: #e0b030; }
+.memory-clusters-settings .mc-card-toggles { margin: 4px 0; }
+
+.mc-warning { color: var(--warning, #e0a030); }
+.mc-quote {
+    margin: 6px 0;
+    padding: 6px 10px;
+    border-left: 3px solid var(--SmartThemeQuoteColor, #888);
+    text-align: left;
+}
