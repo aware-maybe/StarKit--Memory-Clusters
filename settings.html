@@ -34,7 +34,10 @@
                     <select id="mc_thread_filter" class="text_pole mc-thread-filter" title="Show only the memories of one storyline"></select>
                 </div>
                 <div id="mc_assign_bar" class="mc-assign-bar" style="display:none">
-                    <div><b id="mc_selected_count">0</b> selected · <span class="mc-link" id="mc_select_all">select all shown</span> · <span class="mc-link" id="mc_select_none">none</span></div>
+                    <div><b id="mc_selected_count">0</b> selected · <span class="mc-link" id="mc_select_all">select all shown</span> · <span class="mc-link" id="mc_select_none">none</span>
+                        · <span id="mc_select_range" class="mc-link" title="Tap the first memory, then the last: everything in between is selected. On a keyboard you can also hold Shift while ticking."><i class="fa-solid fa-arrows-up-down"></i> select range</span>
+                        <small id="mc_range_hint" class="mc-hint" style="display:none"></small></div>
+                    <small class="mc-hint">Hold Shift while ticking to select (or clear) everything in between.</small>
                     <div class="mc-assign-row">
                         <input id="mc_assign_name" class="text_pole" type="text" list="mc_thread_names" maxlength="60" placeholder="Storyline (pick one or type a new name)">
                         <datalist id="mc_thread_names"></datalist>

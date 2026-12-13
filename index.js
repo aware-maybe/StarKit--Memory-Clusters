@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
@@ -2257,6 +2257,17 @@ const selectedUids = new Set();
 let selectMode = false;
 /** Storyline filter for the memory list: '' = all, NO_THREAD = memories without one, otherwise a normalized name. */
 let threadFilter = '';
+/** Range selection: the last memory ticked, and whether the next two taps pick a range. */
+let rangeAnchor = null;
+let rangeMode = false;
+
+function setPicked(box, on) {
+    box.checked = on;
+    const uid = Number(box.dataset.uid);
+    if (on) selectedUids.add(uid); else selectedUids.delete(uid);
+    $(box).closest('li').toggleClass('mc-picked', on);
+}
+
 /** Popup checkbox state for "keep storylines you set by hand". */
 let regroupKeepManual = true;
 
@@ -2605,6 +2616,8 @@ function renderAssignBar() {
     $('#mc_select_toggle').toggleClass('mc-on', selectMode).html(selectMode ? '<i class="fa-solid fa-check-double"></i> Done selecting' : '<i class="fa-regular fa-square-check"></i> Select');
     bar.toggle(selectMode);
     $('#mc_selected_count').text(selectedUids.size);
+    $('#mc_select_range').toggleClass('mc-on', rangeMode);
+    $('#mc_range_hint').toggle(rangeMode).text(rangeAnchor === null ? 'Tap the first memory of the range…' : '…now tap the last one.');
     $('#mc_assign_go, #mc_assign_clear, #mc_date_go, #mc_date_clear').toggleClass('disabled', !selectedUids.size);
 }
 
@@ -2910,13 +2923,35 @@ function bindUI() {
     $('#mc_select_toggle').on('click', () => {
         if (editingUid !== null) { closeEditor(); }
         selectMode = !selectMode;
+        rangeMode = false;
+        rangeAnchor = null;
         if (!selectMode) selectedUids.clear();
         renderStatus();
     });
-    $(document).on('change', '#mc_browser .mc-pick', function () {
+    // Ticking: one at a time; Shift+tick (or "Select range" then two taps) covers everything in between,
+    // in the order shown. Only memories you can see are included (not those in collapsed groups).
+    $(document).on('click', '#mc_browser .mc-pick', function (ev) {
         const uid = Number(this.dataset.uid);
-        if (this.checked) selectedUids.add(uid); else selectedUids.delete(uid);
-        $(this).closest('li').toggleClass('mc-picked', this.checked);
+        const boxes = $('#mc_browser .mc-pick').filter(':visible').get();
+        const from = rangeAnchor === null ? -1 : boxes.findIndex(b => Number(b.dataset.uid) === rangeAnchor);
+        const to = boxes.indexOf(this);
+        if ((ev.shiftKey || rangeMode) && from >= 0 && to >= 0 && from !== to) {
+            const on = rangeMode ? true : this.checked;
+            const [lo, hi] = from < to ? [from, to] : [to, from];
+            for (let i = lo; i <= hi; i++) setPicked(boxes[i], on);
+            if (rangeMode) {
+                rangeMode = false;
+                toastr.success(`Selected ${hi - lo + 1} memories.`, TITLE, { timeOut: 2000 });
+            }
+        } else {
+            setPicked(this, rangeMode ? true : this.checked);
+        }
+        rangeAnchor = uid;
+        renderAssignBar();
+    });
+    $('#mc_select_range').on('click', () => {
+        rangeMode = !rangeMode;
+        rangeAnchor = null;
         renderAssignBar();
     });
     $('#mc_select_all').on('click', () => {
@@ -2925,6 +2960,8 @@ function bindUI() {
     });
     $('#mc_select_none').on('click', () => {
         selectedUids.clear();
+        rangeAnchor = null;
+        rangeMode = false;
         $('#mc_browser .mc-pick').prop('checked', false).closest('li').removeClass('mc-picked');
         renderAssignBar();
     });
@@ -3057,6 +3094,8 @@ async function onChatChanged() {
     selectedUids.clear();
     selectMode = false;
     threadFilter = '';
+    rangeMode = false;
+    rangeAnchor = null;
     stopUpdate();
     draftedChId = null;
     clearInjection();
