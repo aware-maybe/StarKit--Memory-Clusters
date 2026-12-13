@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
@@ -359,6 +359,7 @@ function getStore() {
 }
 
 async function saveStore() {
+    invalidateOrder();
     await SillyTavern.getContext().saveMetadata();
 }
 
@@ -522,14 +523,118 @@ function digestText(e) {
     return e.content === renderDigest(m.character, m.text) || !e.content ? m.text : e.content;
 }
 
-/** Story-order sort key: when the memory (or a merged entry's oldest source) was made. */
-function orderKey(e) {
+/** When a memory was added (or a merged entry's oldest source): used to tell when an overview is due. */
+function timeKey(e) {
     const m = e.memClusters;
     if (m.sources?.length) return m.sources.reduce((min, x) => Math.min(min, x.created || Infinity), Infinity);
     return m.created || e.uid;
 }
 
-const byStoryOrder = (a, b) => orderKey(a) - orderKey(b) || a.uid - b.uid;
+// ─── Story order ─────────────────────────────────────────────────────
+//
+// Memories are ordered by where they happen in the chat, not by when they were
+// saved (a re-read older message would otherwise land at the end). A memory is
+// anchored to a read batch, whose position is kept up to date as messages are
+// deleted, plus a fraction inside that batch: its place in the model's list,
+// or where you moved it. Without a batch it falls back to a stored position.
+
+const POS = '__pos';
+const LAST_FRAC = 0.999;
+let startsCache = null;
+
+function invalidateOrder() { startsCache = null; }
+
+/** batch id -> current first message index */
+function batchStarts() {
+    const list = getStore()?.batches || [];
+    if (startsCache && startsCache.list === list && startsCache.len === list.length) return startsCache.map;
+    const map = new Map(list.map(b => [b.id, b.start]));
+    startsCache = { list, len: list.length, map };
+    return map;
+}
+
+function fracOf(m) {
+    if (Number.isFinite(m.frac)) return m.frac;
+    if (Number.isFinite(m.seq)) return Math.min(0.99, (m.seq + 1) / 200);
+    return 0.5;
+}
+
+/** Place of a memory or merged source: { anchor, frac, key }. */
+function placeOf(m, starts = batchStarts()) {
+    const anchor = m.anchor ?? m.batchId;
+    if (anchor != null && anchor !== POS && starts.has(anchor)) {
+        const frac = fracOf(m);
+        return { anchor, frac, key: starts.get(anchor) + frac };
+    }
+    const pos = Number.isFinite(m.pos) ? m.pos : Number.MAX_SAFE_INTEGER;
+    return { anchor: POS, frac: pos, key: pos };
+}
+
+/** Place of an entry; a merged entry sits where its earliest source did, unless you moved it. */
+function entryPlace(e, starts = batchStarts()) {
+    const m = e.memClusters;
+    if (m.anchor == null && m.sources?.length) {
+        let best = null;
+        for (const src of m.sources) {
+            const p = placeOf(src, starts);
+            if (!best || p.key < best.key) best = p;
+        }
+        if (best && best.key < Number.MAX_SAFE_INTEGER) return best;
+    }
+    return placeOf(m, starts);
+}
+
+function storyKey(e, starts = batchStarts()) {
+    return entryPlace(e, starts).key;
+}
+
+function byStoryOrder(a, b) {
+    const starts = batchStarts();
+    return storyKey(a, starts) - storyKey(b, starts)
+        || (a.memClusters.created || 0) - (b.memClusters.created || 0)
+        || a.uid - b.uid;
+}
+
+/** Fix an entry at a place (and keep its absolute position as a fallback). */
+function setPlace(m, place, starts = batchStarts()) {
+    if (place.anchor === POS) {
+        m.anchor = POS;
+        delete m.frac;
+        m.pos = place.frac;
+    } else {
+        m.anchor = place.anchor;
+        m.frac = place.frac;
+        m.pos = (starts.get(place.anchor) ?? 0) + place.frac;
+    }
+}
+
+/** A place strictly after `a` and before `b` (either may be missing). */
+function placeBetween(a, b, starts = batchStarts()) {
+    if (a) {
+        if (a.anchor === POS) return { anchor: POS, frac: b ? (a.key + b.key) / 2 : a.key + 1 };
+        const upper = Math.min(b ? b.key : Infinity, starts.get(a.anchor) + 1);
+        return { anchor: a.anchor, frac: a.frac + (upper - a.key) / 2 };
+    }
+    if (b) {
+        if (b.anchor === POS) return { anchor: POS, frac: b.key - 1 };
+        return { anchor: b.anchor, frac: b.frac / 2 };
+    }
+    return null;
+}
+
+/** Make the keys of a list strictly increasing, nudging only entries that tie with the one before. */
+function settleOrder(list, starts = batchStarts()) {
+    let prev = null;
+    for (const e of list) {
+        let p = entryPlace(e, starts);
+        if (prev && p.key <= prev.key) {
+            const frac = prev.anchor === POS ? prev.frac + 0.001 : prev.frac + (1 - prev.frac) / 64;
+            setPlace(e.memClusters, { anchor: prev.anchor, frac }, starts);
+            p = entryPlace(e, starts);
+        }
+        prev = p;
+    }
+}
 
 /** Memory text of an entry: the stored memory, or the content if edited by hand. */
 function entryMemory(e) {
@@ -975,13 +1080,13 @@ async function processRange(start, end) {
     let added = 0;
     await Lore.mutateBook(bookName, async (bookData) => {
         const existing = new Set(ourEntries(bookData).map(e => `${e.memClusters.charKey}|${norm(e.memClusters.memory)}`));
-        for (const m of memories) {
+        for (const [seq, m] of memories.entries()) {
             const c = resolveCharacter(m.character, cast);
             if (!c) continue;
             const sig = `${c.key}|${norm(m.memory)}`;
             if (existing.has(sig)) continue;
             existing.add(sig);
-            await Lore.addEntry(bookData, entryFields(c, m, batch.id));
+            await Lore.addEntry(bookData, entryFields(c, m, batch.id, { seq, pos: start + Math.min(0.99, (seq + 1) / 200) }));
             touched.add(c.key);
             added++;
         }
@@ -1005,6 +1110,7 @@ async function processRange(start, end) {
 function insertBatch(store, batch) {
     store.batches.push(batch);
     store.batches.sort((a, b) => a.start - b.start);
+    invalidateOrder();
 }
 
 // ─── Consolidation ───────────────────────────────────────────────────
@@ -1042,7 +1148,7 @@ async function maybeConsolidate(bookName, charKey) {
     // merged entries again would otherwise multiply it with each merge.
     const sources = dedupeSources(pool.flatMap(e => e.memClusters.sources?.length
         ? e.memClusters.sources
-        : [{ sid: e.memClusters.id, batchId: e.memClusters.batchId, memory: e.memClusters.memory, keys: e.memClusters.keys, how: e.memClusters.how, source: e.memClusters.source, created: e.memClusters.created, importance: e.memClusters.importance, thread: e.memClusters.thread, entities: e.memClusters.entities }]));
+        : [{ sid: e.memClusters.id, batchId: e.memClusters.batchId, memory: e.memClusters.memory, keys: e.memClusters.keys, how: e.memClusters.how, source: e.memClusters.source, created: e.memClusters.created, importance: e.memClusters.importance, thread: e.memClusters.thread, entities: e.memClusters.entities, seq: e.memClusters.seq, anchor: e.memClusters.anchor, frac: e.memClusters.frac, pos: storyKey(e) }]));
     const newest = sources.reduce((a, b) => (b.created > a.created ? b : a), sources[0]);
     const c = { key: charKey, name: meta0.character, kind: meta0.kind, filter: pool[0].characterFilter?.names?.[0] || charKey.replace(/^card:/, '') };
 
@@ -1087,7 +1193,7 @@ async function maybeUpdateDigest(bookName, charKey, { force = false } = {}) {
     if (!mine.length || (!force && mine.length < Number(s.digestMinMemories))) return false;
     const old = digestFor(data, charKey);
     const since = old?.memClusters.updatedAt || 0;
-    const newer = mine.filter(e => orderKey(e) > since);
+    const newer = mine.filter(e => timeKey(e) > since);
     if (old && !force && newer.length < Math.max(1, Number(s.digestEvery) || 1)) return false;
 
     let pick = old && !force ? newer : mine;
@@ -1125,7 +1231,7 @@ async function maybeUpdateDigest(bookName, charKey, { force = false } = {}) {
             excludeRecursion: true,
             preventRecursion: true,
             addMemo: true,
-            memClusters: { id: newId(), digest: true, charKey, character: c.name, kind: c.kind, text, updatedAt: Math.max(...mine.map(orderKey)), created: Date.now() },
+            memClusters: { id: newId(), digest: true, charKey, character: c.name, kind: c.kind, text, updatedAt: mine.reduce((mx, e) => Math.max(mx, timeKey(e)), 0), created: Date.now() },
         };
         if (c.kind === KIND.CARD && c.filter) fields.characterFilter = { isExclude: false, names: [c.filter], tags: [] };
         await Lore.addEntry(bookData, fields);
@@ -1229,6 +1335,7 @@ async function verifyHistory() {
         if (pos !== b.start) { b.start = pos; b.end = pos + b.hashes.length - 1; moved = true; }
         cursor = b.end + 1;
     }
+    invalidateOrder();
     if (store.skipBefore > chat.length) { store.skipBefore = chat.length; moved = true; }
     if (!stale.length) { if (moved) await saveStore(); return 0; }
 
@@ -1253,11 +1360,17 @@ async function removeBatchEntries(bookName, batchIds) {
         //    sources was undone; its surviving sources come back unmerged.
         const toRestore = new Map();   // sid -> { c, src }
         const removedKeys = new Set();
+        const starts = batchStarts();   // undone batches are still listed here, at their old place
         for (const e of ourEntries(data)) {
             const m = e.memClusters;
             const hit = batchIds.has(m.batchId) || (m.sources || []).some(src => batchIds.has(src.batchId));
             // Memories you edited by hand are yours: rollbacks leave them alone.
-            if (!hit || m.edited) continue;
+            if (!hit || m.edited) {
+                // Kept, but anchored to an undone batch: pin it where it was.
+                const p = entryPlace(e, starts);
+                if (p.anchor !== POS && batchIds.has(p.anchor)) setPlace(m, { anchor: POS, frac: p.key }, starts);
+                continue;
+            }
             delete data.entries[e.uid];
             removedKeys.add(m.charKey);
             const c = { key: m.charKey, name: m.character, kind: m.kind, filter: e.characterFilter?.names?.[0] };
@@ -1277,7 +1390,7 @@ async function removeBatchEntries(bookName, batchIds) {
             const sig = `${c.key}|${norm(src.memory)}`;
             if (present.has(sig)) continue;
             present.add(sig);
-            await Lore.addEntry(data, entryFields(c, src, src.batchId, { created: src.created }));
+            await Lore.addEntry(data, entryFields(c, src, src.batchId, { created: src.created, seq: src.seq, anchor: src.anchor, frac: src.frac, pos: src.pos }));
             restored++;
         }
     });
@@ -1531,7 +1644,7 @@ async function recallFor(c, entries, query, topK, recentN) {
                 entities: (e.memClusters.entities || []).map(x => [x.name, ...(x.aliases || [])]),
                 importance: e.memClusters.importance,
                 thread: e.memClusters.thread,
-                order: orderKey(e),
+                order: storyKey(e),
             })),
             query,
             activeThreads: activeThreadSet(),
@@ -1688,43 +1801,104 @@ async function deleteMemory(uid) {
     updateUI();
 }
 
-// ─── Editing ─────────────────────────────────────────────────────────
+// ─── Editing, adding and moving memories ─────────────────────────────
 
-/** uid of the memory whose edit form is open; the browser is not redrawn while one is. */
+/** The open form ('new' while adding); the browser is not redrawn while one is open. */
 let editingUid = null;
+/** True while a memory is being dragged. */
+let dragging = false;
 
-function editFormHtml(e) {
-    const m = e.memClusters;
-    if (m.digest) {
-        return `<div class="mc-edit-form" data-uid="${e.uid}">
-            <label><small>Overview of ${escapeHtml(m.character)}</small>
-            <textarea class="text_pole mc-edit-text" rows="6">${escapeHtml(digestText(e))}</textarea></label>
-            <div class="mc-edit-buttons">
-                <div class="menu_button mc-edit-save"><i class="fa-solid fa-check"></i> Save</div>
-                <div class="menu_button mc-edit-cancel"><i class="fa-solid fa-xmark"></i> Cancel</div>
-            </div></div>`;
-    }
-    return `<div class="mc-edit-form" data-uid="${e.uid}">
-        <label><small>What ${escapeHtml(m.character)} remembers</small>
-        <textarea class="text_pole mc-edit-text" rows="3">${escapeHtml(entryMemory(e))}</textarea></label>
+const HOW_LABELS = { experienced: 'Experienced it', witnessed: 'Saw or overheard it', told: 'Was told' };
+
+function formButtons(saveLabel = 'Save') {
+    return `<div class="mc-edit-buttons">
+        <div class="menu_button mc-edit-save"><i class="fa-solid fa-check"></i> ${saveLabel}</div>
+        <div class="menu_button mc-edit-cancel"><i class="fa-solid fa-xmark"></i> Cancel</div>
+    </div>`;
+}
+
+/** The fields shared by the edit and add forms. */
+function memoryFieldsHtml(v, who) {
+    return `
+        <label><small>What ${escapeHtml(who)} remembers</small>
+        <textarea class="text_pole mc-edit-text" rows="3" placeholder="Write it from what ${escapeHtml(who)} saw, did or was told.">${escapeHtml(v.memory || '')}</textarea></label>
+        <div class="mc-edit-row">
+            <label title="How the character came to know this.">
+                <small>How</small>
+                <select class="text_pole mc-edit-how">${Object.entries(HOW_LABELS).map(([k, l]) => `<option value="${k}" ${v.how === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+            </label>
+            <label title="Who they saw it from or were told by. Optional.">
+                <small>From whom</small>
+                <input type="text" class="text_pole mc-edit-source" maxlength="60" value="${escapeHtml(v.source || '')}">
+            </label>
+        </div>
         <div class="mc-edit-row">
             <label title="1 is trivial, 10 is life-changing. 8 and up shows a star; at or above the always-recall level it is recalled every time.">
                 <small>Importance</small>
-                <input type="number" class="text_pole mc-edit-importance" min="1" max="10" step="1" value="${clampImportance(m.importance)}">
+                <input type="number" class="text_pole mc-edit-importance" min="1" max="10" step="1" value="${clampImportance(v.importance)}">
             </label>
             <label title="The storyline this memory belongs to. Smart recall favours memories from storylines that are active right now.">
                 <small>Storyline</small>
-                <input type="text" class="text_pole mc-edit-thread" maxlength="60" value="${escapeHtml(m.thread || '')}">
+                <input type="text" class="text_pole mc-edit-thread" maxlength="60" value="${escapeHtml(v.thread || '')}">
             </label>
         </div>
         <label title="Comma-separated. Used by keyword mode and shown to the memory model; leave empty to pick names from the text.">
             <small>Keywords</small>
-            <input type="text" class="text_pole mc-edit-keys" value="${escapeHtml((m.keys || []).join(', '))}">
-        </label>
-        <div class="mc-edit-buttons">
-            <div class="menu_button mc-edit-save"><i class="fa-solid fa-check"></i> Save</div>
-            <div class="menu_button mc-edit-cancel"><i class="fa-solid fa-xmark"></i> Cancel</div>
-        </div></div>`;
+            <input type="text" class="text_pole mc-edit-keys" value="${escapeHtml((v.keys || []).join(', '))}">
+        </label>`;
+}
+
+function editFormHtml(e) {
+    const m = e.memClusters;
+    if (m.digest) {
+        return `<div class="mc-edit-form" data-mode="edit" data-uid="${e.uid}">
+            <label><small>Overview of ${escapeHtml(m.character)}</small>
+            <textarea class="text_pole mc-edit-text" rows="6">${escapeHtml(digestText(e))}</textarea></label>
+            ${formButtons()}</div>`;
+    }
+    return `<div class="mc-edit-form" data-mode="edit" data-uid="${e.uid}">
+        ${memoryFieldsHtml({ ...m, memory: entryMemory(e) }, m.character)}
+        ${formButtons()}</div>`;
+}
+
+/** Characters a memory can be added for: the chat's cards (not narrators), side characters with memories, you if tracked. */
+function addableCast(data) {
+    return [...knownCast(data).values()].sort((a, b) => (a.kind === KIND.CARD ? -1 : 0) - (b.kind === KIND.CARD ? -1 : 0) || a.name.localeCompare(b.name));
+}
+
+function addFormHtml(cast, charKey) {
+    const fixed = charKey ? cast.find(c => c.key === charKey) : null;
+    const picker = fixed ? '' : `
+        <div class="mc-edit-row">
+            <label><small>Character</small>
+                <select class="text_pole mc-add-char">
+                    ${cast.map(c => `<option value="${escapeHtml(c.key)}">${escapeHtml(c.name)}${c.kind === KIND.CARD ? '' : c.kind === KIND.USER ? ' (you)' : ' (side character)'}</option>`).join('')}
+                    <option value="__new">New side character…</option>
+                </select>
+            </label>
+            <label class="mc-add-newname" style="display:none"><small>Name</small>
+                <input type="text" class="text_pole mc-add-name" maxlength="40">
+            </label>
+        </div>`;
+    return `<div class="mc-edit-form mc-add-form" data-mode="add" data-key="${escapeHtml(fixed?.key || '')}">
+        ${fixed ? `<small><b>New memory for ${escapeHtml(fixed.name)}</b></small>` : '<small><b>New memory</b></small>'}
+        ${picker}
+        ${memoryFieldsHtml({ how: 'experienced', importance: 5 }, fixed?.name || 'the character')}
+        <small class="mc-hint">It's added as the newest memory; move it with the arrows or by dragging.</small>
+        ${formButtons('Add')}</div>`;
+}
+
+function wireForm(form) {
+    // Listen on the form itself: SillyTavern closes the whole drawer on Escape further up.
+    form.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeEditor(); updateUI(); }
+        else if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); ev.stopPropagation(); saveEdit(form); }
+    });
+    $(form).find('.mc-add-char').on('change', function () {
+        $(form).find('.mc-add-newname').toggle(this.value === '__new');
+    });
+    $(form).find('.mc-edit-text').trigger('focus');
+    form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
 async function openEditor(uid, anchor) {
@@ -1737,14 +1911,32 @@ async function openEditor(uid, anchor) {
     editingUid = uid;
     const host = $(anchor).closest('li, .mc-digest');
     host.addClass('mc-editing').hide().after(editFormHtml(e));
-    const form = host.next('.mc-edit-form')[0];
-    // Listen on the form itself: SillyTavern closes the whole drawer on Escape further up.
-    form.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeEditor(); updateUI(); }
-        else if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); ev.stopPropagation(); saveEdit(form); }
-    });
-    $(form).find('.mc-edit-text').trigger('focus');
-    form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    wireForm(host.next('.mc-edit-form')[0]);
+}
+
+/** Open the add form, for one character (inside its group) or with a character picker (at the top). */
+async function openAdd(charKey, anchor) {
+    if (!hasChat()) { toastr.info('Open a chat first.', TITLE); return; }
+    if (editingUid !== null) closeEditor();
+    const store = getStore();
+    const data = store?.bookName && Lore.bookExists(store.bookName) ? await Lore.loadBook(store.bookName) : null;
+    const cast = addableCast(data);
+    if (!charKey && !cast.length && !getSettings().trackNpcs) {
+        toastr.info('No character in this chat keeps memories. Turn a card back on under Characters first.', TITLE);
+        return;
+    }
+    editingUid = 'new';
+    const html = addFormHtml(cast, charKey);
+    let form;
+    if (charKey && anchor) {
+        const btn = $(anchor).closest('.mc-add');
+        btn.addClass('mc-editing').hide().before(html);
+        form = btn.prev('.mc-edit-form')[0];
+    } else {
+        $('#mc_browser').prepend(html);
+        form = $('#mc_browser > .mc-edit-form')[0];
+    }
+    wireForm(form);
 }
 
 function closeEditor() {
@@ -1753,7 +1945,26 @@ function closeEditor() {
     editingUid = null;
 }
 
+function readMemoryForm(f, fallbackName) {
+    const text = String(f.find('.mc-edit-text').val() || '').trim();
+    const how = String(f.find('.mc-edit-how').val() || 'experienced');
+    return {
+        memory: text,
+        how: HOW_LABELS[how] ? how : 'experienced',
+        source: String(f.find('.mc-edit-source').val() || '').trim().slice(0, 60),
+        importance: clampImportance(f.find('.mc-edit-importance').val()),
+        thread: String(f.find('.mc-edit-thread').val() || '').trim().slice(0, 60),
+        keys: entryKeys({ name: fallbackName }, String(f.find('.mc-edit-keys').val() || '').split(','), text),
+    };
+}
+
+/** Capitalised keywords double as named things for smart recall. */
+function entitiesFromKeys(keys) {
+    return cleanEntities(keys.filter(k => /^\p{Lu}/u.test(k)).map(name => ({ name, aliases: [] })));
+}
+
 async function saveEdit(form) {
+    if (form.dataset.mode === 'add') return saveAdd(form);
     const store = getStore();
     const uid = Number(form.dataset.uid);
     const f = $(form);
@@ -1777,23 +1988,16 @@ async function saveEdit(form) {
             result = { m };
             return;
         }
-        const importance = clampImportance(f.find('.mc-edit-importance').val());
-        const thread = String(f.find('.mc-edit-thread').val() || '').trim().slice(0, 60);
-        const rawKeys = String(f.find('.mc-edit-keys').val() || '').split(',');
-        const keys = entryKeys({ name: m.character }, rawKeys, text);
+        const v = readMemoryForm(f, m.character);
         const textChanged = text !== entryMemory(e);
-        const same = !textChanged && importance === clampImportance(m.importance) && thread === (m.thread || '') && keys.join('\n') === (m.keys || []).join('\n');
+        const same = !textChanged && v.how === m.how && v.source === (m.source || '') && v.importance === clampImportance(m.importance)
+            && v.thread === (m.thread || '') && v.keys.join('\n') === (m.keys || []).join('\n');
         if (same) { result = { unchanged: true, m }; return; }
-        m.memory = text;
-        m.importance = importance;
-        m.thread = thread;
-        m.keys = keys;
-        m.edited = true;
-        m.editedAt = Date.now();
+        Object.assign(m, { memory: text, how: v.how, source: v.source, importance: v.importance, thread: v.thread, keys: v.keys, edited: true, editedAt: Date.now() });
         e.content = renderContent(m.character, text);
         e.comment = `🧠 ${m.character}: ${text.length > TUNING.commentPreview ? text.slice(0, TUNING.commentPreview) + '…' : text}`;
-        if (m.kind === KIND.CARD) { e.key = keys; e.keysecondary = []; }
-        else { e.key = [m.character]; e.keysecondary = keys; }
+        if (m.kind === KIND.CARD) { e.key = v.keys; e.keysecondary = []; }
+        else { e.key = [m.character]; e.keysecondary = v.keys; }
         // The overview may repeat the old wording: drop it so it is rewritten from the edited memories.
         if (textChanged) {
             for (const dg of digestEntries(d)) if (dg.memClusters.charKey === m.charKey && !dg.memClusters.edited) delete d.entries[dg.uid];
@@ -1807,6 +2011,85 @@ async function saveEdit(form) {
     toastr.success(`Saved your edit to ${m.digest ? 'the overview' : 'a memory'} of ${m.character}.`, TITLE, { timeOut: 3000 });
     if (!m.digest && result.textChanged) await indexCharacters(store.bookName, [m.charKey]);
     updateUI();
+}
+
+async function saveAdd(form) {
+    const f = $(form);
+    const store = getStore();
+    if (!store) { closeEditor(); return; }
+    const existingData = store.bookName && Lore.bookExists(store.bookName) ? await Lore.loadBook(store.bookName) : null;
+    const cast = addableCast(existingData);
+
+    // Who it belongs to
+    let c = null;
+    const key = form.dataset.key || String(f.find('.mc-add-char').val() || '');
+    if (key === '__new') {
+        const name = String(f.find('.mc-add-name').val() || '').trim();
+        if (!name) { toastr.info('Give the new side character a name.', TITLE); return; }
+        const n = norm(name);
+        if (getCards().some(x => x.excluded && norm(x.name) === n)) { toastr.info(`${name} is set as a narrator and keeps no memories.`, TITLE); return; }
+        c = cast.find(x => norm(x.name) === n) || { key: `npc:${n}`, name: name.slice(0, 40), kind: KIND.NPC };
+    } else {
+        c = cast.find(x => x.key === key) || null;
+    }
+    if (!c) { toastr.warning('That character is no longer in this chat.', TITLE); return; }
+
+    const v = readMemoryForm(f, c.name);
+    if (!v.memory) { toastr.info('Write what the character remembers first.', TITLE); return; }
+
+    const bookName = await ensureChatBook();
+    let added = null;
+    await Lore.mutateBook(bookName, async (d) => {
+        const mine = ourEntries(d).filter(e => e.memClusters.charKey === c.key).sort(byStoryOrder);
+        if (mine.some(e => norm(entryMemory(e)) === norm(v.memory))) { added = { dupe: true }; return; }
+        // Newest: after the latest read message and after this character's last memory.
+        const starts = batchStarts();
+        const lastBatch = (getStore()?.batches || []).reduce((x, b) => (!x || b.start > x.start ? b : x), null);
+        const last = mine.length ? entryPlace(mine[mine.length - 1], starts) : null;
+        let place;
+        if (lastBatch && (!last || last.key < lastBatch.start + LAST_FRAC)) place = { anchor: lastBatch.id, frac: LAST_FRAC };
+        else if (last) place = placeBetween(last, null, starts);
+        else place = { anchor: POS, frac: SillyTavern.getContext().chat.length };
+        const fields = entryFields(c, { ...v, entities: entitiesFromKeys(v.keys) }, null, { edited: true, manual: true });
+        setPlace(fields.memClusters, place, starts);
+        await Lore.addEntry(d, fields);
+        for (const dg of digestEntries(d)) if (dg.memClusters.charKey === c.key && !dg.memClusters.edited) delete d.entries[dg.uid];
+        added = { c };
+    });
+    if (added?.dupe) { toastr.info(`${c.name} already has that memory.`, TITLE); return; }
+    closeEditor();
+    toastr.success(`Added a memory for ${c.name}.`, TITLE, { timeOut: 3000 });
+    // Keep the new character's group open so the memory is visible.
+    openAfterRender = c.key;
+    await indexCharacters(bookName, [c.key]);
+    updateUI();
+}
+
+let openAfterRender = null;
+
+/** Move one memory to a new index in its character's list (0 = earliest). */
+async function moveMemory(charKey, uid, toIndex) {
+    const store = getStore();
+    if (!store?.bookName || !Lore.bookExists(store.bookName)) return false;
+    let moved = false;
+    await Lore.mutateBook(store.bookName, (d) => {
+        const starts = batchStarts();
+        const mine = ourEntries(d).filter(e => e.memClusters.charKey === charKey).sort(byStoryOrder);
+        const from = mine.findIndex(e => e.uid === uid);
+        if (from < 0) return;
+        const to = Math.max(0, Math.min(mine.length - 1, toIndex));
+        if (to === from) return;
+        const [e] = mine.splice(from, 1);
+        mine.splice(to, 0, e);
+        const before = to > 0 ? entryPlace(mine[to - 1], starts) : null;
+        const after = to < mine.length - 1 ? entryPlace(mine[to + 1], starts) : null;
+        setPlace(e.memClusters, placeBetween(before, after, starts), starts);
+        e.memClusters.moved = true;
+        settleOrder(mine, starts);
+        moved = true;
+    });
+    updateUI();
+    return moved;
 }
 
 async function testLLM() {
@@ -1913,9 +2196,10 @@ async function renderStatus() {
     if (!status.length) return;
     renderCardToggles();
     // Don't redraw the list under an open edit form; it is redrawn when the form closes.
-    if (editingUid !== null && browser.find('.mc-edit-form').length) {
+    if ((editingUid !== null && browser.find('.mc-edit-form').length) || dragging) {
         if (hasChat()) return;
         editingUid = null;
+        dragging = false;
     }
     if (!hasChat()) {
         status.text('Open a chat to see its memories.');
@@ -1949,6 +2233,7 @@ async function renderStatus() {
 
     // Keep open groups open and the scroll position where it was (re-rendering used to close them).
     const openKeys = new Set(browser.find('details.mc-char[open]').map((_, el) => el.dataset.key).get());
+    if (openAfterRender) { openKeys.add(openAfterRender); openAfterRender = null; }
     const scroll = browser.scrollTop();
 
     const howIcon = { experienced: 'fa-person-running', witnessed: 'fa-eye', told: 'fa-comment' };
@@ -1959,21 +2244,47 @@ async function renderStatus() {
         <details class="mc-char" data-key="${escapeHtml(g.key)}" ${openKeys.has(g.key) ? 'open' : ''}>
             <summary><b>${escapeHtml(g.name)}</b> <small>${g.kind === KIND.CARD ? 'card' : g.kind === KIND.USER ? 'you' : 'side character'} · ${g.list.length}</small></summary>
             ${dg ? `<div class="mc-digest"><i class="fa-solid fa-book-open" title="Overview"></i> <span>${escapeHtml(digestText(dg))}${dg.memClusters.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you"></i>' : ''}</span> <i class="fa-solid fa-pen mc-edit" data-uid="${dg.uid}" title="Edit this overview"></i> <i class="fa-solid fa-trash-can mc-del" data-uid="${dg.uid}" title="Delete this overview (it will be rewritten)"></i></div>` : ''}
-            <ul>${g.list.sort(byStoryOrder).map(e => {
+            <ul class="mc-list" data-key="${escapeHtml(g.key)}">${g.list.sort(byStoryOrder).map((e, i, all) => {
                 const m = e.memClusters;
                 const info = `${m.how}${m.source ? ` by ${m.source}` : ''} · importance ${m.importance || 5}${m.thread ? ` · ${m.thread}` : ''}`;
                 return `
-                <li>
+                <li data-uid="${e.uid}">
+                    <span class="mc-move">
+                        <i class="fa-solid fa-grip-vertical mc-drag" title="Drag to move"></i>
+                        <i class="fa-solid fa-chevron-up mc-up ${i === 0 ? 'mc-off' : ''}" data-uid="${e.uid}" title="Move earlier"></i>
+                        <i class="fa-solid fa-chevron-down mc-down ${i === all.length - 1 ? 'mc-off' : ''}" data-uid="${e.uid}" title="Move later"></i>
+                    </span>
                     <i class="fa-solid ${howIcon[m.how] || 'fa-circle'}" title="${escapeHtml(info)}"></i>
-                    <span title="${escapeHtml(info)}">${escapeHtml(entryMemory(e))}${m.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}${(m.importance || 0) >= 8 ? ' <i class="fa-solid fa-star mc-important" title="important"></i>' : ''}${m.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you: kept if its messages are rolled back, never merged"></i>' : ''}</span>
+                    <span title="${escapeHtml(info)}">${escapeHtml(entryMemory(e))}${m.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}${(m.importance || 0) >= 8 ? ' <i class="fa-solid fa-star mc-important" title="important"></i>' : ''}${m.manual ? ' <i class="fa-solid fa-user-plus mc-edited" title="added by you: kept if messages are rolled back, never merged"></i>' : m.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you: kept if its messages are rolled back, never merged"></i>' : ''}</span>
                     <i class="fa-solid fa-pen mc-edit" data-uid="${e.uid}" title="Edit this memory"></i>
                     <i class="fa-solid fa-trash-can mc-del" data-uid="${e.uid}" title="Delete this memory"></i>
                 </li>`;
             }).join('')}
             </ul>
+            <div class="mc-add menu_button" data-key="${escapeHtml(g.key)}" title="Write a memory for ${escapeHtml(g.name)} yourself"><i class="fa-solid fa-plus"></i> Add a memory for ${escapeHtml(g.name)}</div>
         </details>`;
     }).join('') || '<small>No memories yet.</small>');
     browser.scrollTop(scroll);
+    enableDragging(browser);
+}
+
+/** Drag to reorder (jQuery UI, which SillyTavern ships); the arrows do the same without dragging. */
+function enableDragging(browser) {
+    if (!$.fn.sortable) { browser.find('.mc-drag').hide(); return; }
+    browser.find('ul.mc-list').sortable({
+        handle: '.mc-drag',
+        axis: 'y',
+        items: '> li',
+        tolerance: 'pointer',
+        start: () => { dragging = true; },
+        stop: () => { dragging = false; },
+        update: function (_ev, ui) {
+            const uid = Number(ui.item.attr('data-uid'));
+            const to = ui.item.parent().children('li').index(ui.item);
+            dragging = false;
+            moveMemory(this.dataset.key, uid, to);
+        },
+    });
 }
 
 function onSettingInput(el) {
@@ -2040,6 +2351,21 @@ function bindUI() {
         ev.stopPropagation();
         deleteMemory(Number(this.dataset.uid));
     });
+    $(document).on('click', '#mc_browser .mc-up, #mc_browser .mc-down', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (this.classList.contains('mc-off')) return;
+        const li = $(this).closest('li');
+        const ul = li.parent();
+        const idx = ul.children('li').index(li);
+        moveMemory(ul.attr('data-key'), Number(this.dataset.uid), idx + (this.classList.contains('mc-up') ? -1 : 1));
+    });
+    $(document).on('click', '#mc_browser .mc-add', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openAdd(this.dataset.key, this);
+    });
+    $('#mc_add').on('click', () => openAdd(null, null));
     $(document).on('click', '#mc_browser .mc-edit', function (ev) {
         ev.preventDefault();
         ev.stopPropagation();

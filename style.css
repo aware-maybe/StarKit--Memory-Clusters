@@ -173,3 +173,33 @@ pre.mc-preview {
 .memory-clusters-settings .mc-edit-row label:first-child { flex: 0 0 6em; }
 .memory-clusters-settings .mc-edit-row label:last-child { flex: 1; }
 .memory-clusters-settings .mc-edit-buttons { display: flex; gap: 6px; justify-content: flex-end; }
+
+.memory-clusters-settings details.mc-char li span.mc-move {
+    display: inline-flex;
+    gap: 2px;
+    flex: 0 0 auto;
+    align-items: center;
+}
+
+.memory-clusters-settings .mc-move i {
+    cursor: pointer;
+    opacity: 0.45;
+    padding: 2px;
+}
+
+.memory-clusters-settings .mc-move i:hover { opacity: 1; }
+.memory-clusters-settings .mc-move .mc-drag { cursor: grab; }
+.memory-clusters-settings .mc-move .mc-off { opacity: 0.12; cursor: default; }
+.memory-clusters-settings details.mc-char li.ui-sortable-helper { background: var(--black50a, rgba(0, 0, 0, 0.5)); }
+.memory-clusters-settings details.mc-char li.ui-sortable-placeholder { visibility: visible !important; border: 1px dashed var(--SmartThemeBorderColor, #555); height: 1.6em; }
+
+.memory-clusters-settings .mc-add {
+    display: inline-flex;
+    gap: 6px;
+    margin: 4px 0 6px;
+    font-size: 0.9em;
+    opacity: 0.8;
+}
+
+.memory-clusters-settings .mc-edit-form select { width: 100%; }
+.memory-clusters-settings .mc-hint { opacity: 0.7; }
