@@ -66,6 +66,10 @@
                 <label class="checkbox_label" title="Off: only memories you date get a date (and re-read messages keep theirs). On: every new memory is given the latest in-story date before it, so you only change the date when time moves on in the story.">
                     <input type="checkbox" data-setting="dateCarryForward"> <span>New memories take the latest in-story date</span>
                 </label>
+                <label class="checkbox_label" title="Off by default. No extra request: the dates are part of the request that reads the messages.">
+                    <input type="checkbox" data-setting="modelDates"> <span>Let the memory model date new memories</span>
+                </label>
+                <small>The memory model is shown the dates already in use and the latest one before the messages it reads, and dates a memory only when the messages state or clearly imply when it happened ("the next morning" after Day 3 becomes Day 4). Otherwise it leaves the date empty, and the option above can fill it in. Its dates show with a <i class="fa-solid fa-wand-magic-sparkles"></i> until you change or confirm them. Re-read messages keep the date they had.</small>
                 <label class="checkbox_label"><input type="checkbox" data-setting="confirmDelete"> <span>Ask before deleting a memory</span></label>
             </details>
 

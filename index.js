@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '1.10.0';
+const VERSION = '1.11.0';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
@@ -42,6 +42,7 @@ const ACTIVATION = Object.freeze({ KEYWORD: 'keyword', VECTOR: 'vector', SMART: 
 const KIND = Object.freeze({ CARD: 'card', NPC: 'npc', USER: 'user' });
 
 const TUNING = Object.freeze({
+    modelDateList: 40,          // dates in use shown to the memory model when it dates memories
     maxRetries: 4,
     retryBaseDelay: 2_000,
     retryMaxDelay: 60_000,
@@ -341,6 +342,7 @@ const defaultSettings = Object.freeze({
 
     // In-story dates
     dateCarryForward: false,
+    modelDates: false,          // the memory model dates new memories from what the passage says
     browserSort: 'story',       // 'story' or 'date': how the memory list is ordered    // new memories take the latest in-story date before them
 
     // Storylines
@@ -822,6 +824,7 @@ function entryFields(c, mem, batchId, extraMeta = {}) {
             thread: typeof mem.thread === 'string' ? mem.thread.trim().slice(0, 60) : '',
             entities: cleanEntities(mem.entities),
             ...(date ? { date } : {}),
+            ...(date && mem.dateGuess ? { dateGuess: true } : {}),
             created: Date.now(),
             ...extraMeta,
         },
@@ -1017,6 +1020,7 @@ function parseMemories(raw) {
             thread: typeof m.thread === 'string' ? m.thread : '',
             entities: m.entities,
             from: Array.isArray(m.from) ? m.from : [],
+            date: typeof m.date === 'string' ? cleanDate(m.date) : '',
         }));
 }
 
@@ -1146,6 +1150,19 @@ function buildExtractPrompt(cast, known, passage, threads = []) {
     });
 }
 
+/** Asks the memory model to date memories, in the story's own style. Added to the reading request. */
+function modelDateBlock(data, start) {
+    const entries = ourEntries(data);
+    const dates = orderedDates(entries).slice(-TUNING.modelDateList);
+    const latest = latestDateBefore(data, start);
+    return `<in_story_dates>
+${dates.length ? `Dates already used in this story, in order:\n${dates.map(d => `- ${d}`).join('\n')}` : 'No dates have been used in this story yet.'}
+${latest ? `The latest date before new_passage: ${latest}` : 'No date is known before new_passage.'}
+</in_story_dates>
+
+Also give each memory a "date" field: when it happened in the story. Only use a date that new_passage states or clearly implies, counting on from the latest date before it (for example, "the next morning" after "Day 3, evening" is "Day 4, morning"; "later that night" keeps the day). Write it in the same style as the dates above and reuse one exactly when it is the same time. If new_passage gives no sign of when it happened, leave "date" empty. Never guess or invent a date.`;
+}
+
 function collectionKey(charKey) {
     const store = getStore();
     return `${store?.bookName || 'book'}__${charKey}`;
@@ -1173,7 +1190,8 @@ async function processRange(start, end) {
     const data = await Lore.loadBook(bookName);
     const cast = knownCast(data);
     const known = await buildKnownBlock(cast, data, passage);
-    const prompt = buildExtractPrompt(cast, known, passage, existingThreads(data));
+    let prompt = buildExtractPrompt(cast, known, passage, existingThreads(data));
+    if (getSettings().modelDates) prompt += '\n\n' + modelDateBlock(data, start);
     log('Extract prompt:', prompt);
 
     setStatus(`Reading messages ${start + 1}–${end + 1}…`);
@@ -1194,8 +1212,10 @@ async function processRange(start, end) {
     // In-story date for the new memories: the one these messages had before they were re-read,
     // otherwise (if turned on) the latest date earlier in the story.
     const carried = (store.carryDates || []).filter(x => x.start <= end && x.end >= start);
-    let newDate = carried[0]?.date || '';
-    if (!newDate && getSettings().dateCarryForward) newDate = latestDateBefore(data, start);
+    // A re-read message keeps its old date; otherwise the model's date (if on), then the carried-forward one.
+    const carriedDate = carried[0]?.date || '';
+    const forwardDate = !carriedDate && getSettings().dateCarryForward ? latestDateBefore(data, start) : '';
+    const modelDates = !carriedDate && getSettings().modelDates;
     store.carryDates = (store.carryDates || []).filter(x => !carried.includes(x));
     await Lore.mutateBook(bookName, async (bookData) => {
         const existing = new Set(ourEntries(bookData).map(e => `${e.memClusters.charKey}|${norm(e.memClusters.memory)}`));
@@ -1205,7 +1225,9 @@ async function processRange(start, end) {
             const sig = `${c.key}|${norm(m.memory)}`;
             if (existing.has(sig)) continue;
             existing.add(sig);
-            await Lore.addEntry(bookData, entryFields(c, newDate && !m.date ? { ...m, date: newDate } : m, batch.id, { seq, pos: start + Math.min(0.99, (seq + 1) / 200) }));
+            const fromModel = modelDates ? m.date : '';
+            const dated = { ...m, date: carriedDate || fromModel || forwardDate, dateGuess: !!fromModel };
+            await Lore.addEntry(bookData, entryFields(c, dated, batch.id, { seq, pos: start + Math.min(0.99, (seq + 1) / 200) }));
             touched.add(c.key);
             added++;
         }
@@ -2246,6 +2268,7 @@ async function saveEdit(form) {
         if (onlyDate) {
             // Like dating in batches: not an edit, so the memory can still be merged.
             if (v.date) m.date = v.date; else delete m.date;
+            delete m.dateGuess;
             e.content = renderContent(m.character, m.memory, m.date);
             result = { m, dateOnly: true };
             return;
@@ -2253,6 +2276,7 @@ async function saveEdit(form) {
         if (v.thread !== (m.thread || '')) m.threadLocked = true;
         Object.assign(m, { memory: text, how: v.how, source: v.source, importance: v.importance, thread: v.thread, keys: v.keys, edited: true, editedAt: Date.now() });
         if (v.date) m.date = v.date; else delete m.date;
+        delete m.dateGuess;
         e.content = renderContent(m.character, text, m.date);
         e.comment = `🧠 ${m.character}: ${text.length > TUNING.commentPreview ? text.slice(0, TUNING.commentPreview) + '…' : text}`;
         if (m.kind === KIND.CARD) { e.key = v.keys; e.keysecondary = []; }
@@ -2803,6 +2827,7 @@ async function assignDate(uids, date) {
             if (!m || m.digest) continue;
             const auto = entryMemory(e) === m.memory;   // content not hand-edited in the World Info editor
             if (value) m.date = value; else delete m.date;
+            delete m.dateGuess;
             if (auto) e.content = renderContent(m.character, m.memory, m.date);
             n++;
         }
@@ -2924,6 +2949,7 @@ async function renameDate(from, to) {
             if (m.date === from) n++; else ranges++;
             const auto = entryMemory(e) === m.memory;
             if (v) m.date = v; else delete m.date;
+            delete m.dateGuess;
             if (auto) e.content = renderContent(m.character, m.memory, m.date);
         }
     });
@@ -3361,7 +3387,7 @@ function memoryLi(e, i, count, { canMove, showWho = false }) {
             <i class="fa-solid fa-chevron-down mc-down ${i === count - 1 ? 'mc-off' : ''}" data-uid="${e.uid}" title="Move later"></i>
         </span>` : ''}
         <i class="fa-solid ${HOW_ICONS[m.how] || 'fa-circle'}" title="${escapeHtml(info)}"></i>
-        <span title="${escapeHtml(info)}">${showWho ? `<b class="mc-who">${escapeHtml(m.character)}</b> ` : ''}${m.date ? `<small class="mc-date" title="In-story date">${escapeHtml(m.date)}</small> ` : ''}${escapeHtml(entryMemory(e))}${m.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}${(m.importance || 0) >= 8 ? ' <i class="fa-solid fa-star mc-important" title="important"></i>' : ''}${m.manual ? ' <i class="fa-solid fa-user-plus mc-edited" title="added by you: kept if messages are rolled back, never merged"></i>' : m.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you: kept if its messages are rolled back, never merged"></i>' : ''}</span>
+        <span title="${escapeHtml(info)}">${showWho ? `<b class="mc-who">${escapeHtml(m.character)}</b> ` : ''}${m.date ? `<small class="mc-date${m.dateGuess ? ' mc-date-guess' : ''}" title="${m.dateGuess ? 'In-story date, written by the memory model: check it, and change it in the editor or the Dates section if it is wrong' : 'In-story date'}">${m.dateGuess ? '<i class="fa-solid fa-wand-magic-sparkles"></i> ' : ''}${escapeHtml(m.date)}</small> ` : ''}${escapeHtml(entryMemory(e))}${m.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}${(m.importance || 0) >= 8 ? ' <i class="fa-solid fa-star mc-important" title="important"></i>' : ''}${m.manual ? ' <i class="fa-solid fa-user-plus mc-edited" title="added by you: kept if messages are rolled back, never merged"></i>' : m.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you: kept if its messages are rolled back, never merged"></i>' : ''}</span>
         <i class="fa-solid fa-pen mc-edit" data-uid="${e.uid}" title="Edit this memory"></i>
         <i class="fa-solid fa-trash-can mc-del" data-uid="${e.uid}" title="Delete this memory"></i>
     </li>`;

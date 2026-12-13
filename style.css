@@ -279,3 +279,5 @@ pre.mc-preview {
 .memory-clusters-settings .mc-date-row .mc-move i { cursor: pointer; }
 .memory-clusters-settings .mc-date-row .mc-move i.mc-off { opacity: 0.2; cursor: default; }
 .memory-clusters-settings .mc-list li.mc-date-head { list-style: none; margin: 6px 0 2px; padding: 0; opacity: 0.85; border-bottom: 1px solid rgba(128, 128, 128, 0.3); }
+.memory-clusters-settings .mc-date.mc-date-guess { font-style: italic; }
+.memory-clusters-settings .mc-date.mc-date-guess i { font-size: 0.85em; opacity: 0.8; }
