@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
@@ -302,6 +302,9 @@ const defaultSettings = Object.freeze({
     digestEvery: 12,            // new memories before the overview is rewritten
     digestWords: 200,
     digestPrompt: DEFAULT_DIGEST_PROMPT,
+
+    // Memory list
+    browserView: 'character',   // 'character' (grouped) or 'flat' (everyone, in story order)
 
     // In-story dates
     dateCarryForward: false,    // new memories take the latest in-story date before them
@@ -2204,7 +2207,7 @@ async function moveMemory(charKey, uid, toIndex) {
     let moved = false;
     await Lore.mutateBook(store.bookName, (d) => {
         const starts = batchStarts();
-        const mine = ourEntries(d).filter(e => e.memClusters.charKey === charKey).sort(byStoryOrder);
+        const mine = ourEntries(d).filter(e => charKey === ALL_KEY || e.memClusters.charKey === charKey).sort(byStoryOrder);
         const from = mine.findIndex(e => e.uid === uid);
         if (from < 0) return;
         const to = Math.max(0, Math.min(mine.length - 1, toIndex));
@@ -2727,40 +2730,55 @@ async function renderStatus() {
     if (openAfterRender) { openKeys.add(openAfterRender); openAfterRender = null; }
     const scroll = browser.scrollTop();
 
-    const howIcon = { experienced: 'fa-person-running', witnessed: 'fa-eye', told: 'fa-comment' };
     renderThreads(data);
     renderAssignBar();
     const canMove = !selectMode && !threadFilter;
     const sorted = [...groups.values()].sort((a, b) => (a.kind === KIND.CARD ? -1 : 0) - (b.kind === KIND.CARD ? -1 : 0) || a.name.localeCompare(b.name));
-    browser.html(sorted.map(g => {
-        const dg = digestFor(data, g.key);
-        return `
-        <details class="mc-char" data-key="${escapeHtml(g.key)}" ${openKeys.has(g.key) ? 'open' : ''}>
-            <summary><b>${escapeHtml(g.name)}</b> <small>${g.kind === KIND.CARD ? 'card' : g.kind === KIND.USER ? 'you' : 'side character'} · ${g.list.length}</small></summary>
-            ${dg ? `<div class="mc-digest"><i class="fa-solid fa-book-open" title="Overview"></i> <span>${escapeHtml(digestText(dg))}${dg.memClusters.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you"></i>' : ''}</span> <i class="fa-solid fa-pen mc-edit" data-uid="${dg.uid}" title="Edit this overview"></i> <i class="fa-solid fa-trash-can mc-del" data-uid="${dg.uid}" title="Delete this overview (it will be rewritten)"></i></div>` : ''}
-            <ul class="mc-list" data-key="${escapeHtml(g.key)}">${g.list.sort(byStoryOrder).map((e, i, all) => {
-                const m = e.memClusters;
-                const info = `${m.date ? `${m.date} · ` : ''}${m.how}${m.source ? ` by ${m.source}` : ''} · importance ${m.importance || 5}${m.thread ? ` · ${m.thread}` : ''}`;
-                return `
-                <li data-uid="${e.uid}" class="${selectedUids.has(e.uid) ? 'mc-picked' : ''}">
-                    ${selectMode ? `<input type="checkbox" class="mc-pick" data-uid="${e.uid}" ${selectedUids.has(e.uid) ? 'checked' : ''} title="Select">` : ''}
-                    ${canMove ? `<span class="mc-move">
-                        <i class="fa-solid fa-grip-vertical mc-drag" title="Drag to move"></i>
-                        <i class="fa-solid fa-chevron-up mc-up ${i === 0 ? 'mc-off' : ''}" data-uid="${e.uid}" title="Move earlier"></i>
-                        <i class="fa-solid fa-chevron-down mc-down ${i === all.length - 1 ? 'mc-off' : ''}" data-uid="${e.uid}" title="Move later"></i>
-                    </span>` : ''}
-                    <i class="fa-solid ${howIcon[m.how] || 'fa-circle'}" title="${escapeHtml(info)}"></i>
-                    <span title="${escapeHtml(info)}">${m.date ? `<small class="mc-date" title="In-story date">${escapeHtml(m.date)}</small> ` : ''}${escapeHtml(entryMemory(e))}${m.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}${(m.importance || 0) >= 8 ? ' <i class="fa-solid fa-star mc-important" title="important"></i>' : ''}${m.manual ? ' <i class="fa-solid fa-user-plus mc-edited" title="added by you: kept if messages are rolled back, never merged"></i>' : m.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you: kept if its messages are rolled back, never merged"></i>' : ''}</span>
-                    <i class="fa-solid fa-pen mc-edit" data-uid="${e.uid}" title="Edit this memory"></i>
-                    <i class="fa-solid fa-trash-can mc-del" data-uid="${e.uid}" title="Delete this memory"></i>
-                </li>`;
-            }).join('')}
-            </ul>
-            <div class="mc-add menu_button" data-key="${escapeHtml(g.key)}" title="Write a memory for ${escapeHtml(g.name)} yourself"><i class="fa-solid fa-plus"></i> Add a memory for ${escapeHtml(g.name)}</div>
-        </details>`;
-    }).join('') || (threadFilter && entries.length ? '<small>No memories in this storyline.</small>' : '<small>No memories yet.</small>'));
+    const empty = threadFilter && entries.length ? '<small>No memories in this storyline.</small>' : '<small>No memories yet.</small>';
+    if (getSettings().browserView === 'flat') {
+        // Every character's memories in one list, in story order.
+        const all = sorted.flatMap(g => g.list).sort(byStoryOrder);
+        browser.html(all.length
+            ? `<div class="mc-flat-head"><small>${all.length} ${all.length === 1 ? 'memory' : 'memories'} of ${sorted.length} ${sorted.length === 1 ? 'character' : 'characters'}, in story order. Moving one here places it among everyone's memories.</small></div>
+               <ul class="mc-list mc-flat" data-key="${ALL_KEY}">${all.map((e, i) => memoryLi(e, i, all.length, { canMove, showWho: true })).join('')}</ul>`
+            : empty);
+    } else {
+        browser.html(sorted.map(g => {
+            const dg = digestFor(data, g.key);
+            const list = g.list.sort(byStoryOrder);
+            return `
+            <details class="mc-char" data-key="${escapeHtml(g.key)}" ${openKeys.has(g.key) ? 'open' : ''}>
+                <summary><b>${escapeHtml(g.name)}</b> <small>${g.kind === KIND.CARD ? 'card' : g.kind === KIND.USER ? 'you' : 'side character'} · ${g.list.length}</small></summary>
+                ${dg ? `<div class="mc-digest"><i class="fa-solid fa-book-open" title="Overview"></i> <span>${escapeHtml(digestText(dg))}${dg.memClusters.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you"></i>' : ''}</span> <i class="fa-solid fa-pen mc-edit" data-uid="${dg.uid}" title="Edit this overview"></i> <i class="fa-solid fa-trash-can mc-del" data-uid="${dg.uid}" title="Delete this overview (it will be rewritten)"></i></div>` : ''}
+                <ul class="mc-list" data-key="${escapeHtml(g.key)}">${list.map((e, i) => memoryLi(e, i, list.length, { canMove })).join('')}</ul>
+                <div class="mc-add menu_button" data-key="${escapeHtml(g.key)}" title="Write a memory for ${escapeHtml(g.name)} yourself"><i class="fa-solid fa-plus"></i> Add a memory for ${escapeHtml(g.name)}</div>
+            </details>`;
+        }).join('') || empty);
+    }
     browser.scrollTop(scroll);
     enableDragging(browser);
+}
+
+const ALL_KEY = '__all';
+const HOW_ICONS = { experienced: 'fa-person-running', witnessed: 'fa-eye', told: 'fa-comment' };
+
+/** One memory row. showWho: name the character (the flat list). */
+function memoryLi(e, i, count, { canMove, showWho = false }) {
+    const m = e.memClusters;
+    const info = `${showWho ? `${m.character} · ` : ''}${m.date ? `${m.date} · ` : ''}${m.how}${m.source ? ` by ${m.source}` : ''} · importance ${m.importance || 5}${m.thread ? ` · ${m.thread}` : ''}`;
+    return `
+    <li data-uid="${e.uid}" class="${selectedUids.has(e.uid) ? 'mc-picked' : ''}">
+        ${selectMode ? `<input type="checkbox" class="mc-pick" data-uid="${e.uid}" ${selectedUids.has(e.uid) ? 'checked' : ''} title="Select">` : ''}
+        ${canMove ? `<span class="mc-move">
+            <i class="fa-solid fa-grip-vertical mc-drag" title="Drag to move"></i>
+            <i class="fa-solid fa-chevron-up mc-up ${i === 0 ? 'mc-off' : ''}" data-uid="${e.uid}" title="Move earlier"></i>
+            <i class="fa-solid fa-chevron-down mc-down ${i === count - 1 ? 'mc-off' : ''}" data-uid="${e.uid}" title="Move later"></i>
+        </span>` : ''}
+        <i class="fa-solid ${HOW_ICONS[m.how] || 'fa-circle'}" title="${escapeHtml(info)}"></i>
+        <span title="${escapeHtml(info)}">${showWho ? `<b class="mc-who">${escapeHtml(m.character)}</b> ` : ''}${m.date ? `<small class="mc-date" title="In-story date">${escapeHtml(m.date)}</small> ` : ''}${escapeHtml(entryMemory(e))}${m.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}${(m.importance || 0) >= 8 ? ' <i class="fa-solid fa-star mc-important" title="important"></i>' : ''}${m.manual ? ' <i class="fa-solid fa-user-plus mc-edited" title="added by you: kept if messages are rolled back, never merged"></i>' : m.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you: kept if its messages are rolled back, never merged"></i>' : ''}</span>
+        <i class="fa-solid fa-pen mc-edit" data-uid="${e.uid}" title="Edit this memory"></i>
+        <i class="fa-solid fa-trash-can mc-del" data-uid="${e.uid}" title="Delete this memory"></i>
+    </li>`;
 }
 
 /** Drag to reorder (jQuery UI, which SillyTavern ships); the arrows do the same without dragging. */
@@ -2800,6 +2818,7 @@ function onSettingInput(el) {
         }), 600);
     }
     if (['enabled', 'paused', 'holdBackTurns', 'maxTurnsPerBatch', 'includeHidden'].includes(key)) updateUI();
+    if (key === 'browserView') { if (editingUid !== null) closeEditor(); renderStatus(); }
     if (key === 'enabled' && !v) clearInjection();
 }
 
