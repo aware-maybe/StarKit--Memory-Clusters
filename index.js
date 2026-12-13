@@ -1,0 +1,1598 @@
+/**
+ * StarKit Memory Clusters — per-character memory lorebooks for SillyTavern
+ *
+ * Reads the chat in batches, asks an LLM what each character experienced,
+ * witnessed or was told, and writes those memories into a lorebook, one
+ * entry per memory, tagged with the character it belongs to. A character's
+ * entries never include things that character could not know.
+ *
+ * Recall works two ways:
+ *   keyword  SillyTavern's World Info activates entries by keyword; card
+ *            characters' entries carry a character filter, so only the
+ *            character who is speaking gets their own memories.
+ *   vector   Entries are embedded; before each reply the speaking character's
+ *            memories are ranked against the recent chat and the best ones
+ *            are injected.
+ *
+ * Connection handling, retries, request timeouts and the "every N turns"
+ * pacing follow Summaryception by Lodactio (AGPL-3.0).
+ *
+ * AGPL-3.0
+ */
+
+import {
+    sendSummarizerRequest,
+    SOURCE,
+    populateProfileDropdown,
+    fetchOllamaModels,
+    getConnectionDisplayName,
+} from './connectionutil.js';
+import * as Vec from './embeddings.js';
+import * as Lore from './lorebook.js';
+
+const MODULE = 'memory_clusters';
+const LOG = '[MemoryClusters]';
+const TITLE = 'Memory Clusters';
+const VERSION = '1.0.0';
+const ABORTED = 'Aborted by user';
+const STORE_VERSION = 1;
+
+const ACTIVATION = Object.freeze({ KEYWORD: 'keyword', VECTOR: 'vector' });
+const KIND = Object.freeze({ CARD: 'card', NPC: 'npc', USER: 'user' });
+
+const TUNING = Object.freeze({
+    maxRetries: 4,
+    retryBaseDelay: 2_000,
+    retryMaxDelay: 60_000,
+    retryableStatuses: [429, 500, 502, 503, 504],
+    generationIdlePoll: 1_000,     // ms between "is ST still generating?" checks
+    generationIdleSettle: 1_500,   // ms ST must stay idle before we start
+    messageReceivedDelay: 500,
+    verifyDelay: 800,              // debounce for edits / deletions / swipes
+    recallTimeout: 20_000,         // ms before vector recall gives up and uses recent memories
+    maxMemoryWords: 60,
+    maxKeys: 5,
+    commentPreview: 60,
+    topDepth: 10_000,
+});
+
+const INJECTION_POSITIONS = Object.freeze({ after_main: 0, in_chat: 1, chat_top: 1, before_main: 2 });
+const INJECTION_ROLES = Object.freeze({ system: 0, user: 1, assistant: 2 });
+const IGNORED_NAMES = new Set(['', 'everyone', 'all', 'narrator', 'unknown', 'none', 'nobody', 'the group', 'group', 'system', 'crowd', 'n/a']);
+
+// ─── Prompts ─────────────────────────────────────────────────────────
+
+const DEFAULT_SYSTEM_PROMPT =
+    'You are a meticulous continuity tracker for an interactive story. You record what each character knows, ' +
+    'strictly from that character\'s own point of view. You reply with valid JSON only: no preamble, no commentary, no markdown.';
+
+const DEFAULT_EXTRACT_PROMPT = `<cast>
+{{cast}}
+</cast>
+
+<what_each_character_already_knows>
+{{known}}
+</what_each_character_already_knows>
+
+<new_passage>
+{{passage}}
+</new_passage>
+
+Update each character's personal memory using ONLY the new_passage.
+
+A character learns something only if they:
+- experienced or did it themselves,
+- witnessed it (they were present and could see or hear it), or
+- were told it (someone said it to them, they overheard it, or they read it).
+
+A character does NOT learn:
+- events that happened while they were absent, asleep, unconscious, or out of earshot;
+- another character's private thoughts, feelings or plans that were never said aloud or shown;
+- narration only the reader can see (scenes elsewhere, hidden motives, foreshadowing).
+
+Secrets and lies: if a character was told something untrue or one-sided, record that they were told it (for example "Bryn told Mara the vault was empty"), never as plain fact. A secret stays with only the characters who know it.
+
+{{npc_rule}}
+{{user_rule}}
+
+Write each memory as one short sentence in third person, past tense, at most 35 words, naming people instead of using "you" or "I". One fact per memory. Skip small talk and anything already listed under what_each_character_already_knows unless it changed. When several characters learn the same thing, write a separate memory for each of them, phrased from their own position.
+
+Reply with JSON only, in this shape:
+{"memories":[{"character":"<exact name>","how":"experienced|witnessed|told","source":"<who told them, or empty>","memory":"<the memory>","keys":["<2-4 short keywords: names, places, objects>"]}]}
+If nobody learned anything new, reply {"memories":[]}`;
+
+const DEFAULT_CONSOLIDATE_PROMPT = `<memories_of_{{character}}>
+{{memories}}
+</memories_of_{{character}}>
+
+These are memories belonging to {{character}}, oldest first. Merge them into at most {{target}} memories.
+
+Keep every distinct fact: names, places, promises, secrets, debts, relationships, who told {{character}} what, and anything {{character}} was told that may be untrue (keep it phrased as "was told"). Drop exact repeats and trivia. Do not add anything that is not in the list. Write in third person, past tense, naming people explicitly. Each merged memory may be up to 60 words.
+
+Reply with JSON only, in this shape:
+{"memories":[{"memory":"<merged memory>","keys":["<2-4 short keywords>"]}]}`;
+
+const DEFAULT_ENTRY_TEMPLATE = '[{{character}}\'s memory] {{memory}}';
+
+const DEFAULT_INJECT_TEMPLATE = `[Memories of {{character}}: only things {{character}} personally experienced, witnessed or was told. {{character}} knows nothing else about past events beyond these and what is in the current scene.]
+{{memories}}`;
+
+// ─── Settings ────────────────────────────────────────────────────────
+
+const defaultSettings = Object.freeze({
+    enabled: true,
+    paused: false,
+
+    // Pacing (Summaryception-style)
+    turnsPerUpdate: 2,          // process once this many new replies are waiting
+    holdBackTurns: 1,           // leave the newest N replies alone (swipes, edits)
+    maxTurnsPerBatch: 4,        // replies sent to the LLM in one request
+    updateDelaySeconds: 0,      // extra wait after a reply before processing
+    backlogPromptTurns: 20,     // ask before catching up on more than this many replies
+    includeHidden: false,       // read messages hidden with /hide too
+    quiet: false,
+    debug: false,
+
+    // Who gets memories
+    trackNpcs: true,
+    trackUser: false,
+
+    // Lorebook
+    bookMode: 'per_chat',       // 'per_chat' | 'fixed'
+    bookPrefix: 'Memories - ',
+    fixedBookName: 'Memory Clusters',
+    activation: ACTIVATION.VECTOR,
+    entryTemplate: DEFAULT_ENTRY_TEMPLATE,
+    cardConstant: false,        // keyword mode: card characters' memories always on
+    markVectorized: false,      // keyword mode: let ST's Vector Storage pick entries too
+    wiPosition: 4,              // 0 before char defs, 1 after, 4 at depth
+    wiDepth: 4,
+    wiRole: 0,
+    wiOrder: 100,
+    knownContextCount: 15,      // memories per character shown to the extractor
+    consolidate: true,
+    consolidateThreshold: 60,
+    consolidateCount: 20,
+
+    // Vectorization
+    vecSource: Vec.VEC_SOURCE.ST_LOCAL,
+    vecOllamaUrl: 'http://localhost:11434',
+    vecOllamaModel: 'nomic-embed-text',
+    vecOpenaiUrl: 'https://api.openai.com/v1',
+    vecOpenaiKey: '',
+    vecOpenaiModel: 'text-embedding-3-small',
+    vecTopK: 8,
+    vecThreshold: 0.25,
+    vecQueryMessages: 3,
+    vecRecentAlways: 3,
+    vecIncludeNpcs: true,
+    vecNpcTopK: 3,
+    injectPosition: 'in_chat',
+    injectDepth: 4,
+    injectRole: 'system',
+    injectTemplate: DEFAULT_INJECT_TEMPLATE,
+
+    // LLM connection (same keys as Summaryception's connectionutil)
+    connectionSource: SOURCE.DEFAULT,
+    connectionProfileId: '',
+    ollamaUrl: 'http://localhost:11434',
+    ollamaModel: '',
+    openaiUrl: '',
+    openaiKey: '',
+    openaiModel: '',
+    openaiMaxTokens: 0,
+    summarizerResponseLength: 0,
+    requestTimeoutSeconds: 180,
+
+    // Prompts
+    systemPrompt: DEFAULT_SYSTEM_PROMPT,
+    extractPrompt: DEFAULT_EXTRACT_PROMPT,
+    consolidatePrompt: DEFAULT_CONSOLIDATE_PROMPT,
+});
+
+function getSettings() {
+    const { extensionSettings } = SillyTavern.getContext();
+    if (!extensionSettings[MODULE]) extensionSettings[MODULE] = structuredClone(defaultSettings);
+    const s = extensionSettings[MODULE];
+    for (const k of Object.keys(defaultSettings)) {
+        if (s[k] === undefined) s[k] = structuredClone(defaultSettings[k]);
+    }
+    return s;
+}
+
+function saveSettings() {
+    SillyTavern.getContext().saveSettingsDebounced();
+}
+
+// ─── Logging & toasts ────────────────────────────────────────────────
+
+function log(...args) {
+    if (getSettings().debug) console.log(LOG, ...args);
+}
+
+function notify(level, msg, opts = {}) {
+    if (getSettings().quiet && (level === 'info' || level === 'success')) return;
+    toastr[level](msg, TITLE, opts);
+}
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+function escapeHtml(t) {
+    return String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;' }[c]));
+}
+
+function newId() {
+    const ctx = SillyTavern.getContext();
+    return ctx.uuidv4 ? ctx.uuidv4() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function fill(template, vars) {
+    return String(template).replace(/\{\{(\w+)\}\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+}
+
+// ─── Chat store (chat metadata) ──────────────────────────────────────
+//
+// { v, chatId, bookName, batches: [{ id, start, end, hashes, created }],
+//   skipBefore, backlog }
+// Batches are the chat ranges already read. Each keeps a hash per message, so
+// after a deletion or branch the ranges can be found again, and a batch whose
+// messages were edited, swiped or deleted is undone and read again.
+
+function hasChat() {
+    const ctx = SillyTavern.getContext();
+    return !!ctx.getCurrentChatId?.() && (ctx.groupId || ctx.characterId !== undefined);
+}
+
+function currentChatId() {
+    try { return SillyTavern.getContext().getCurrentChatId?.() ?? null; } catch { return null; }
+}
+
+function getStore() {
+    if (!hasChat()) return null;
+    const { chatMetadata } = SillyTavern.getContext();
+    if (!chatMetadata[MODULE] || chatMetadata[MODULE].v !== STORE_VERSION) {
+        chatMetadata[MODULE] = { v: STORE_VERSION, chatId: currentChatId(), bookName: '', batches: [], skipBefore: 0, backlog: 'ask' };
+    }
+    const st = chatMetadata[MODULE];
+    if (!Array.isArray(st.batches)) st.batches = [];
+    return st;
+}
+
+async function saveStore() {
+    await SillyTavern.getContext().saveMetadata();
+}
+
+// ─── Messages ────────────────────────────────────────────────────────
+
+function isStory(m) {
+    if (!m || typeof m.mes !== 'string') return false;
+    if (!m.is_system) return true;
+    if (m.extra?.sc_ghosted) return true;   // hidden by Summaryception: still story
+    if (!getSettings().includeHidden) return false;
+    return !m.extra?.type || m.extra.type === 'narrator';
+}
+
+function isReply(m) {
+    return isStory(m) && !m.is_user;
+}
+
+function msgHash(m) {
+    return Vec.hashText(`${m?.name ?? ''}\u0000${m?.mes ?? ''}`);
+}
+
+function buildPassage(chat, start, end) {
+    const lines = [];
+    for (let i = start; i <= end; i++) {
+        const m = chat[i];
+        if (!isStory(m) || !m.mes.trim()) continue;
+        lines.push(`${m.name || (m.is_user ? 'User' : 'Character')}: ${m.mes.trim()}`);
+    }
+    return lines.join('\n\n');
+}
+
+// ─── Cast ────────────────────────────────────────────────────────────
+
+function avatarBase(avatar) {
+    return String(avatar || '').replace(/\.[^/.]+$/, '');
+}
+
+/** Character cards in this chat: [{ key, name, filter, kind }] */
+function getCards() {
+    const ctx = SillyTavern.getContext();
+    let list = [];
+    if (ctx.groupId) {
+        const g = ctx.groups?.find(x => x.id === ctx.groupId);
+        list = (g?.members || []).map(av => ctx.characters.find(c => c.avatar === av)).filter(Boolean);
+    } else if (ctx.characterId !== undefined && ctx.characters[ctx.characterId]) {
+        list = [ctx.characters[ctx.characterId]];
+    }
+    return list.map(c => ({ key: `card:${avatarBase(c.avatar)}`, name: c.name, filter: avatarBase(c.avatar), kind: KIND.CARD }));
+}
+
+function userName() {
+    return SillyTavern.getContext().name1 || 'User';
+}
+
+function norm(name) {
+    return String(name || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^\p{L}\p{N} '-]/gu, '').replace(/\s+/g, ' ').trim();
+}
+
+/** Character the speaking slot belongs to right now (solo or drafted group member). */
+let draftedChId = null;
+function currentSpeakerCard() {
+    const ctx = SillyTavern.getContext();
+    const chId = ctx.groupId && draftedChId !== null ? draftedChId : ctx.characterId;
+    const c = ctx.characters?.[chId];
+    if (!c) return null;
+    return { key: `card:${avatarBase(c.avatar)}`, name: c.name, filter: avatarBase(c.avatar), kind: KIND.CARD };
+}
+
+// ─── Lorebook ────────────────────────────────────────────────────────
+
+function sanitizeBookName(name) {
+    return String(name).replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 150);
+}
+
+function intendedBookName() {
+    const s = getSettings();
+    if (s.bookMode === 'fixed') return sanitizeBookName(s.fixedBookName || defaultSettings.fixedBookName);
+    return sanitizeBookName(`${s.bookPrefix || ''}${currentChatId()}`);
+}
+
+/**
+ * The lorebook this chat writes to, created and bound on first use. If the chat
+ * already has a different chat lorebook, memories go into that one, since a
+ * chat can only have one.
+ */
+async function ensureChatBook() {
+    const store = getStore();
+    if (!store) return null;
+    if (store.bookName && Lore.bookExists(store.bookName)) {
+        await Lore.bindToChat(store.bookName).catch(() => {});
+        return store.bookName;
+    }
+    const bound = Lore.chatBoundBook();
+    let name = bound && Lore.bookExists(bound) ? bound : intendedBookName();
+    if (getSettings().bookMode === 'fixed' && bound && bound !== name) {
+        name = bound;   // keep the user's chat book; a chat can only hold one
+    }
+    await Lore.ensureBook(name);
+    if (!bound || !Lore.bookExists(bound)) await Lore.bindToChat(name);
+    store.bookName = name;
+    await saveStore();
+    log('Using lorebook', name);
+    return name;
+}
+
+/**
+ * A branched or duplicated chat carries its parent's metadata (and its lorebook
+ * binding). Give it its own copy of the book so the two timelines don't mix.
+ */
+async function forkIfCopied() {
+    const store = getStore();
+    if (!store) return;
+    const id = currentChatId();
+    if (!store.chatId) { store.chatId = id; await saveStore(); return; }
+    if (store.chatId === id) return;
+
+    const s = getSettings();
+    const oldId = store.chatId;
+    const oldBook = store.bookName;
+    store.chatId = id;
+    if (oldBook && Lore.bookExists(oldBook) && oldBook === sanitizeBookName(`${s.bookPrefix || ''}${oldId}`)) {
+        const newBook = intendedBookName();
+        if (newBook !== oldBook) {
+            if (!Lore.bookExists(newBook)) await Lore.copyBook(oldBook, newBook);
+            store.bookName = newBook;
+            await Lore.bindToChat(newBook);
+            notify('info', `New branch: copied its memories to "${newBook}".`);
+        }
+    } else if (oldBook) {
+        // Shared book: undoing batches here must not delete the parent chat's memories.
+        store.sharedFork = true;
+    }
+    await saveStore();
+}
+
+/** All memory entries this extension wrote in a book. */
+function ourEntries(data) {
+    return Object.values(data?.entries || {}).filter(e => e?.memClusters?.charKey);
+}
+
+/** Story-order sort key: when the memory (or a merged entry's oldest source) was made. */
+function orderKey(e) {
+    const m = e.memClusters;
+    if (m.sources?.length) return Math.min(...m.sources.map(x => x.created || Infinity));
+    return m.created || e.uid;
+}
+
+const byStoryOrder = (a, b) => orderKey(a) - orderKey(b) || a.uid - b.uid;
+
+/** Memory text of an entry: the stored memory, or the content if edited by hand. */
+function entryMemory(e) {
+    const meta = e.memClusters;
+    const rendered = renderContent(meta.character, meta.memory);
+    if (e.content === rendered || !e.content) return meta.memory;
+    return e.content;
+}
+
+function renderContent(character, memory) {
+    return fill(getSettings().entryTemplate || DEFAULT_ENTRY_TEMPLATE, { character, memory, char: character });
+}
+
+function entryKeys(c, keys, memory) {
+    let clean = (Array.isArray(keys) ? keys : [])
+        .map(k => String(k).trim())
+        .filter(k => k && k.length <= 40)
+        .slice(0, TUNING.maxKeys);
+    if (!clean.length) {
+        clean = [...new Set((memory.match(/\b[A-Z][\p{L}'-]{2,}\b/gu) || []))].slice(0, TUNING.maxKeys);
+    }
+    if (!clean.length) clean = [c.name];
+    return clean;
+}
+
+function entryFields(c, mem, batchId, extraMeta = {}) {
+    const s = getSettings();
+    const memory = String(mem.memory).trim();
+    const keys = entryKeys(c, mem.keys, memory);
+    const isCard = c.kind === KIND.CARD;
+    const fields = {
+        comment: `🧠 ${c.name}: ${memory.length > TUNING.commentPreview ? memory.slice(0, TUNING.commentPreview) + '…' : memory}`,
+        content: renderContent(c.name, memory),
+        key: isCard ? keys : [c.name],
+        keysecondary: isCard ? [] : keys,
+        selective: true,
+        selectiveLogic: 0,
+        constant: isCard && !!s.cardConstant,
+        vectorized: !!s.markVectorized,
+        disable: s.activation === ACTIVATION.VECTOR,
+        position: Number(s.wiPosition),
+        depth: Number(s.wiDepth),
+        role: Number(s.wiRole),
+        order: Number(s.wiOrder),
+        excludeRecursion: true,
+        preventRecursion: true,
+        addMemo: true,
+        memClusters: {
+            id: newId(),
+            batchId,
+            charKey: c.key,
+            character: c.name,
+            kind: c.kind,
+            how: ['experienced', 'witnessed', 'told'].includes(mem.how) ? mem.how : 'experienced',
+            source: mem.source ? String(mem.source).slice(0, 60) : '',
+            memory,
+            keys,
+            created: Date.now(),
+            ...extraMeta,
+        },
+    };
+    if (isCard) fields.characterFilter = { isExclude: false, names: [c.filter], tags: [] };
+    return fields;
+}
+
+/** Bring every entry in line with the current activation settings. */
+async function applyActivationSettings() {
+    const store = getStore();
+    if (!store?.bookName || !Lore.bookExists(store.bookName)) return;
+    const s = getSettings();
+    await Lore.mutateBook(store.bookName, (data) => {
+        for (const e of ourEntries(data)) {
+            e.disable = s.activation === ACTIVATION.VECTOR;
+            e.vectorized = !!s.markVectorized;
+            if (e.memClusters.kind === KIND.CARD) e.constant = !!s.cardConstant;
+            e.position = Number(s.wiPosition);
+            e.depth = Number(s.wiDepth);
+            e.role = Number(s.wiRole);
+            e.order = Number(s.wiOrder);
+        }
+    });
+    if (s.activation !== ACTIVATION.VECTOR) clearInjection();
+}
+
+// ─── LLM calls (retry + timeout, after Summaryception) ───────────────
+
+let abortController = null;
+
+class RequestTimeout extends Error {
+    constructor(message, retryable) { super(message); this.name = 'RequestTimeout'; this.retryable = retryable; }
+}
+
+function isRetryable(err) {
+    if (err instanceof RequestTimeout) return !!err.retryable;
+    if (err?.name === 'ConnectionError' && typeof err.retryable === 'boolean') return err.retryable;
+    const status = err?.status || err?.response?.status;
+    if (status && TUNING.retryableStatuses.includes(status)) return true;
+    const msg = String(err?.message || '').toLowerCase();
+    return msg.includes('timeout') || msg.includes('network') || msg.includes('fetch') || msg.includes('empty response');
+}
+
+function snapshotPromptToggles() {
+    const snap = new Map();
+    try {
+        const pm = SillyTavern.getContext().promptManager;
+        for (const e of pm?.getPromptOrderEntries?.() || []) snap.set(e.identifier, e.enabled);
+    } catch { /* not chat completion */ }
+    return snap;
+}
+
+function setPromptToggles(snap, enabled) {
+    try {
+        const pm = SillyTavern.getContext().promptManager;
+        for (const e of pm?.getPromptOrderEntries?.() || []) {
+            e.enabled = enabled === null ? (snap.has(e.identifier) ? snap.get(e.identifier) : e.enabled) : enabled;
+        }
+    } catch { /* not chat completion */ }
+}
+
+async function requestWithTimeout(s, systemPrompt, prompt, userSignal) {
+    const source = s.connectionSource || SOURCE.DEFAULT;
+    const seconds = Math.max(0, Number(s.requestTimeoutSeconds) || 0);
+    const streamed = source === SOURCE.OPENAI;
+    const cancellable = source !== SOURCE.DEFAULT;
+    const retryable = cancellable && source !== SOURCE.OLLAMA;
+    const attempt = new AbortController();
+    let timer = null;
+    let restart = null;
+    let onAbort = null;
+
+    const timeout = new Promise((_, reject) => {
+        const fire = () => {
+            reject(new RequestTimeout(`The memory model ${streamed ? 'sent nothing' : 'did not finish'} within ${seconds}s. Raise Request Timeout if your model is slow.`, retryable));
+            attempt.abort();
+        };
+        const arm = () => { if (!seconds) return; clearTimeout(timer); timer = setTimeout(fire, seconds * 1000); };
+        arm();
+        restart = arm;
+        onAbort = () => { clearTimeout(timer); attempt.abort(); reject(new Error(ABORTED)); };
+        if (userSignal.aborted) onAbort(); else userSignal.addEventListener('abort', onAbort, { once: true });
+    });
+
+    try {
+        return await Promise.race([
+            sendSummarizerRequest(s, systemPrompt, prompt, {
+                signal: cancellable ? attempt.signal : undefined,
+                onActivity: streamed ? () => restart?.() : undefined,
+            }),
+            timeout,
+        ]);
+    } finally {
+        clearTimeout(timer);
+        userSignal.removeEventListener('abort', onAbort);
+    }
+}
+
+const REASONING_TAGS = [['<think>', '</think>'], ['<thinking>', '</thinking>'], ['<reasoning>', '</reasoning>'], ['<|channel>thought', '<channel|>'], ['<thought>', '</thought>']];
+
+function stripReasoning(text) {
+    let t = String(text || '');
+    for (const [open, close] of REASONING_TAGS) {
+        const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        t = t.replace(new RegExp(`${esc(open)}[\\s\\S]*?${esc(close)}`, 'gi'), '');
+        const lower = t.toLowerCase();
+        const ci = lower.lastIndexOf(close.toLowerCase());
+        if (ci !== -1) t = t.slice(ci + close.length);          // opening tag was in the template
+        const oi = t.toLowerCase().indexOf(open.toLowerCase());
+        if (oi !== -1) t = t.slice(0, oi);                       // cut off mid-reasoning
+    }
+    return t.trim();
+}
+
+/** Call the memory model; returns the raw text or '' on failure. */
+async function callLLM(systemPrompt, prompt) {
+    const s = getSettings();
+    const isDefault = !s.connectionSource || s.connectionSource === SOURCE.DEFAULT;
+    const snap = isDefault ? snapshotPromptToggles() : null;
+    if (isDefault) setPromptToggles(snap, false);
+
+    abortController = new AbortController();
+    const { signal } = abortController;
+    let lastError = null;
+
+    try {
+        for (let attempt = 0; attempt <= TUNING.maxRetries; attempt++) {
+            if (signal.aborted) throw new Error(ABORTED);
+            try {
+                const out = stripReasoning(await requestWithTimeout(s, systemPrompt, prompt, signal));
+                if (!out) throw new Error('Empty response from memory model');
+                log('LLM result:', out);
+                return out;
+            } catch (err) {
+                lastError = err;
+                if (signal.aborted || err?.message === ABORTED) throw new Error(ABORTED);
+                if (!isRetryable(err) || attempt >= TUNING.maxRetries) break;
+                const delay = Math.min(TUNING.retryBaseDelay * 2 ** attempt + Math.random() * TUNING.retryBaseDelay, TUNING.retryMaxDelay);
+                console.warn(LOG, `Attempt ${attempt + 1} failed, retrying in ${(delay / 1000).toFixed(1)}s`, err?.message || err);
+                notify('warning', `Memory model error (${err?.status || 'retrying'}). Retrying in ${(delay / 1000).toFixed(0)}s…`, { timeOut: delay });
+                await new Promise((res) => {
+                    const t = setTimeout(res, delay);
+                    signal.addEventListener('abort', () => { clearTimeout(t); res(); }, { once: true });
+                });
+            }
+        }
+        console.error(LOG, 'Memory model failed:', lastError);
+        toastr.error(`Memory update failed: ${lastError?.message || lastError}. It will be tried again on the next update.`, TITLE, { timeOut: 8000 });
+        return '';
+    } finally {
+        abortController = null;
+        if (isDefault) setPromptToggles(snap, null);
+    }
+}
+
+/** Parse loose JSON from a model reply. Returns the parsed value or null. */
+function parseJsonLoose(raw) {
+    let t = stripReasoning(raw).replace(/```(?:json)?/gi, '').trim();
+    const first = t.search(/[[{]/);
+    if (first === -1) return null;
+    const open = t[first];
+    const close = open === '{' ? '}' : ']';
+    const last = t.lastIndexOf(close);
+    if (last <= first) return null;
+    t = t.slice(first, last + 1);
+    const attempts = [
+        t,
+        t.replace(/[“”]/g, '"').replace(/[‘’]/g, '\''),
+        t.replace(/[“”]/g, '"').replace(/,\s*([}\]])/g, '$1'),
+    ];
+    for (const a of attempts) {
+        try { return JSON.parse(a); } catch { /* next */ }
+    }
+    return null;
+}
+
+function parseMemories(raw) {
+    const v = parseJsonLoose(raw);
+    if (v === null) return null;
+    const list = Array.isArray(v) ? v : Array.isArray(v?.memories) ? v.memories : null;
+    if (!list) return null;
+    return list
+        .filter(m => m && typeof m.memory === 'string' && m.memory.trim())
+        .map(m => ({
+            character: typeof m.character === 'string' ? m.character.trim() : '',
+            how: String(m.how || '').toLowerCase().trim(),
+            source: typeof m.source === 'string' ? m.source.trim() : '',
+            memory: m.memory.trim().split(/\s+/).slice(0, TUNING.maxMemoryWords).join(' '),
+            keys: Array.isArray(m.keys) ? m.keys : (typeof m.keys === 'string' ? m.keys.split(',') : []),
+        }));
+}
+
+// ─── Memory extraction ───────────────────────────────────────────────
+
+/** Characters known to this chat: cards, user (if tracked), NPCs already in the book. */
+function knownCast(data) {
+    const s = getSettings();
+    const cast = new Map();
+    for (const c of getCards()) cast.set(c.key, c);
+    if (s.trackUser) {
+        const u = userName();
+        cast.set(`user:${norm(u)}`, { key: `user:${norm(u)}`, name: u, kind: KIND.USER });
+    }
+    for (const e of ourEntries(data)) {
+        const m = e.memClusters;
+        if (m.kind === KIND.NPC && !cast.has(m.charKey)) cast.set(m.charKey, { key: m.charKey, name: m.character, kind: KIND.NPC });
+    }
+    return cast;
+}
+
+function resolveCharacter(name, cast) {
+    const s = getSettings();
+    const n = norm(name);
+    if (IGNORED_NAMES.has(n)) return null;
+    const list = [...cast.values()];
+    let hit = list.find(c => norm(c.name) === n);
+    if (!hit) hit = list.find(c => c.kind === KIND.CARD && norm(c.name).split(' ')[0] === n.split(' ')[0] && n.length > 2);
+    if (hit) return hit;
+    if (n === norm(userName())) return s.trackUser ? { key: `user:${n}`, name: userName(), kind: KIND.USER } : null;
+    if (!s.trackNpcs || n.length > 40 || !/\p{L}/u.test(n)) return null;
+    const c = { key: `npc:${n}`, name: name.trim(), kind: KIND.NPC };
+    cast.set(c.key, c);
+    return c;
+}
+
+function mentions(text, name) {
+    const n = norm(name);
+    if (!n) return false;
+    const first = n.split(' ')[0];
+    const hay = norm(text);
+    const re = (w) => new RegExp(`(^|[^\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'u');
+    return re(n).test(hay) || (first.length > 2 && re(first).test(hay));
+}
+
+/** What each relevant character already knows, for de-duplication. */
+async function buildKnownBlock(cast, data, passage) {
+    const s = getSettings();
+    const n = Math.max(0, Number(s.knownContextCount) || 0);
+    const entries = ourEntries(data);
+    const blocks = [];
+    for (const c of cast.values()) {
+        if (c.kind !== KIND.CARD && !mentions(passage, c.name)) continue;
+        const mine = entries.filter(e => e.memClusters.charKey === c.key).sort(byStoryOrder);
+        let picked = mine.slice(-n);
+        if (n && mine.length > n && s.activation === ACTIVATION.VECTOR) {
+            try {
+                const ranked = await Vec.rankItems(s, collectionKey(c.key), mine.map(e => ({ id: e.uid, text: entryMemory(e) })), passage.slice(-4000), Math.ceil(n / 2), 0);
+                const ids = new Set([...ranked.map(r => r.id), ...mine.slice(-Math.floor(n / 2)).map(e => e.uid)]);
+                picked = mine.filter(e => ids.has(e.uid));
+            } catch (e) {
+                log('Relevant-memory lookup failed, using recent ones:', e?.message);
+            }
+        }
+        const lines = picked.map(e => `- ${entryMemory(e)}`).join('\n') || '(nothing yet)';
+        blocks.push(`### ${c.name}${c.kind === KIND.NPC ? ' (side character)' : ''}\n${lines}`);
+    }
+    return blocks.join('\n\n') || '(nothing yet)';
+}
+
+function castBlock(cast, passage) {
+    const lines = [];
+    for (const c of cast.values()) {
+        if (c.kind === KIND.CARD) lines.push(`- ${c.name} (main character)`);
+        else if (c.kind === KIND.USER) lines.push(`- ${c.name} (the user's character)`);
+        else if (mentions(passage, c.name)) lines.push(`- ${c.name} (side character)`);
+    }
+    if (!getSettings().trackUser) lines.push(`- ${userName()} (the user's character; does not get memories)`);
+    return lines.join('\n');
+}
+
+function buildExtractPrompt(cast, known, passage) {
+    const s = getSettings();
+    const user = userName();
+    const npcRule = s.trackNpcs
+        ? 'Other named characters who take part in the passage (side characters, NPCs) also get memories. Use their name exactly as written in the passage. Do not create memories for unnamed people or crowds.'
+        : 'Only create memories for characters listed in the cast.';
+    const userRule = s.trackUser
+        ? `${user} is the user's character and also gets memories.`
+        : `Do not create memories for ${user} (the user's character), but do record what others learn from ${user}.`;
+    return fill(s.extractPrompt || DEFAULT_EXTRACT_PROMPT, {
+        cast: castBlock(cast, passage),
+        known,
+        passage,
+        npc_rule: npcRule,
+        user_rule: userRule,
+        user,
+        char: getCards()[0]?.name || '',
+    });
+}
+
+function collectionKey(charKey) {
+    const store = getStore();
+    return `${store?.bookName || 'book'}__${charKey}`;
+}
+
+/**
+ * Read one chat range and write the memories it produces.
+ * Returns true on success (including "nothing new"), false on failure.
+ */
+async function processRange(start, end) {
+    const ctx = SillyTavern.getContext();
+    const chatId = currentChatId();
+    const chat = ctx.chat;
+    const store = getStore();
+    const passage = buildPassage(chat, start, end);
+    const batch = { id: newId(), start, end, hashes: chat.slice(start, end + 1).map(msgHash), created: Date.now() };
+
+    if (!passage.trim()) {
+        insertBatch(store, batch);
+        await saveStore();
+        return true;
+    }
+
+    const bookName = await ensureChatBook();
+    const data = await Lore.loadBook(bookName);
+    const cast = knownCast(data);
+    const known = await buildKnownBlock(cast, data, passage);
+    const prompt = buildExtractPrompt(cast, known, passage);
+    log('Extract prompt:', prompt);
+
+    setStatus(`Reading messages ${start + 1}–${end + 1}…`);
+    const raw = await callLLM(getSettings().systemPrompt || DEFAULT_SYSTEM_PROMPT, prompt);
+    if (!raw) return false;
+    if (currentChatId() !== chatId) { log('Chat changed during request, discarding.'); return false; }
+
+    const memories = parseMemories(raw);
+    if (memories === null) {
+        console.warn(LOG, 'Could not parse model reply:', raw);
+        toastr.error('The memory model did not reply with valid JSON. These messages will be tried again next time. (Turn on debug logging to see the reply.)', TITLE, { timeOut: 8000 });
+        return false;
+    }
+
+    const touched = new Set();
+    let added = 0;
+    await Lore.mutateBook(bookName, async (bookData) => {
+        const existing = new Set(ourEntries(bookData).map(e => `${e.memClusters.charKey}|${norm(e.memClusters.memory)}`));
+        for (const m of memories) {
+            const c = resolveCharacter(m.character, cast);
+            if (!c) continue;
+            const sig = `${c.key}|${norm(m.memory)}`;
+            if (existing.has(sig)) continue;
+            existing.add(sig);
+            await Lore.addEntry(bookData, entryFields(c, m, batch.id));
+            touched.add(c.key);
+            added++;
+        }
+    });
+
+    insertBatch(store, batch);
+    await saveStore();
+    log(`Batch ${start}-${end}: ${added} memories for ${touched.size} characters`);
+    if (added) notify('success', `${added} new ${added === 1 ? 'memory' : 'memories'} for ${[...touched].map(k => cast.get(k)?.name || k).join(', ')}.`, { timeOut: 3000 });
+
+    for (const key of touched) {
+        await maybeConsolidate(bookName, key).catch(e => console.warn(LOG, 'Consolidation failed:', e));
+    }
+    await indexCharacters(bookName, [...touched]);
+    return true;
+}
+
+function insertBatch(store, batch) {
+    store.batches.push(batch);
+    store.batches.sort((a, b) => a.start - b.start);
+}
+
+// ─── Consolidation ───────────────────────────────────────────────────
+
+/**
+ * When a character has too many memories, merge the oldest ones. The merged
+ * entry remembers its sources, so if the chat is rolled back past one of
+ * them, the surviving originals come back.
+ */
+async function maybeConsolidate(bookName, charKey) {
+    const s = getSettings();
+    if (!s.consolidate) return;
+    const data = await Lore.loadBook(bookName);
+    const mine = ourEntries(data).filter(e => e.memClusters.charKey === charKey).sort(byStoryOrder);
+    if (mine.length <= Number(s.consolidateThreshold)) return;
+
+    // Hand-edited entries are left as they are.
+    const pool = mine.filter(e => entryMemory(e) === e.memClusters.memory).slice(0, Number(s.consolidateCount));
+    if (pool.length < 4) return;
+    const meta0 = pool[0].memClusters;
+    const target = Math.max(2, Math.ceil(pool.length / 3));
+    const prompt = fill(s.consolidatePrompt || DEFAULT_CONSOLIDATE_PROMPT, {
+        character: meta0.character,
+        char: meta0.character,
+        target,
+        memories: pool.map((e, i) => `${i + 1}. ${e.memClusters.memory}`).join('\n'),
+    });
+    setStatus(`Consolidating ${meta0.character}'s memories…`);
+    const raw = await callLLM(s.systemPrompt || DEFAULT_SYSTEM_PROMPT, prompt);
+    const merged = raw ? parseMemories(raw) : null;
+    if (!merged?.length) { log('Consolidation skipped: no usable reply'); return; }
+
+    // Flattened originals, so a rollback can restore exactly what survives.
+    const sources = pool.flatMap(e => e.memClusters.sources?.length
+        ? e.memClusters.sources
+        : [{ sid: e.memClusters.id, batchId: e.memClusters.batchId, memory: e.memClusters.memory, keys: e.memClusters.keys, how: e.memClusters.how, source: e.memClusters.source, created: e.memClusters.created }]);
+    const newest = sources.reduce((a, b) => (b.created > a.created ? b : a), sources[0]);
+    const c = { key: charKey, name: meta0.character, kind: meta0.kind, filter: pool[0].characterFilter?.names?.[0] || charKey.replace(/^card:/, '') };
+
+    await Lore.mutateBook(bookName, async (bookData) => {
+        for (const e of pool) {
+            if (Lore.isOurs(bookData.entries[e.uid], e.memClusters.id)) delete bookData.entries[e.uid];
+        }
+        for (const m of merged.slice(0, target)) {
+            await Lore.addEntry(bookData, entryFields(c, { ...m, how: 'experienced' }, newest.batchId, { sources, consolidated: true }));
+        }
+    });
+    notify('info', `Merged ${pool.length} of ${meta0.character}'s oldest memories into ${Math.min(merged.length, target)}.`);
+}
+
+// ─── Verification & rollback ─────────────────────────────────────────
+
+/** Find a hash sequence in the chat, trying the old start first. */
+function locate(cur, hashes, hint, from) {
+    const fits = (p) => p >= from && p + hashes.length <= cur.length && hashes.every((h, i) => cur[p + i] === h);
+    if (fits(hint)) return hint;
+    for (let p = from; p + hashes.length <= cur.length; p++) {
+        if (cur[p] === hashes[0] && fits(p)) return p;
+    }
+    return -1;
+}
+
+/**
+ * Re-align read batches with the chat. Batches whose messages were edited,
+ * swiped or deleted are undone (their memories removed) and become gaps that
+ * the next update reads again. Returns the number of batches undone.
+ */
+async function verifyHistory() {
+    const store = getStore();
+    if (!store || !store.batches.length) return 0;
+    const chat = SillyTavern.getContext().chat;
+    const cur = chat.map(msgHash);
+    const stale = [];
+    let cursor = 0;
+    let moved = false;
+    for (const b of [...store.batches].sort((x, y) => x.start - y.start)) {
+        const pos = locate(cur, b.hashes || [], b.start, cursor);
+        if (pos === -1 || !b.hashes?.length) { stale.push(b); continue; }
+        if (pos !== b.start) { b.start = pos; b.end = pos + b.hashes.length - 1; moved = true; }
+        cursor = b.end + 1;
+    }
+    if (store.skipBefore > chat.length) { store.skipBefore = chat.length; moved = true; }
+    if (!stale.length) { if (moved) await saveStore(); return 0; }
+
+    const staleIds = new Set(stale.map(b => b.id));
+    store.batches = store.batches.filter(b => !staleIds.has(b.id));
+    if (store.bookName && Lore.bookExists(store.bookName) && !store.sharedFork) {
+        await removeBatchEntries(store.bookName, staleIds);
+    }
+    store.sharedFork = false;
+    await saveStore();
+    log(`Undid ${stale.length} batch(es) whose messages changed`);
+    notify('info', `Messages changed: undid ${stale.length} memory ${stale.length === 1 ? 'batch' : 'batches'}; ${stale.length === 1 ? 'it' : 'they'} will be read again.`, { timeOut: 3000 });
+    return stale.length;
+}
+
+async function removeBatchEntries(bookName, batchIds) {
+    let restored = 0;
+    await Lore.mutateBook(bookName, async (data) => {
+        // 1. Remove entries from undone batches. A merged entry goes if any of its
+        //    sources was undone; its surviving sources come back unmerged.
+        const toRestore = new Map();   // sid -> { c, src }
+        for (const e of ourEntries(data)) {
+            const m = e.memClusters;
+            const hit = batchIds.has(m.batchId) || (m.sources || []).some(src => batchIds.has(src.batchId));
+            if (!hit) continue;
+            delete data.entries[e.uid];
+            const c = { key: m.charKey, name: m.character, kind: m.kind, filter: e.characterFilter?.names?.[0] };
+            for (const src of m.sources || []) {
+                if (batchIds.has(src.batchId)) continue;
+                const sid = src.sid || `${m.charKey}|${norm(src.memory)}`;
+                if (!toRestore.has(sid)) toRestore.set(sid, { c, src });
+            }
+        }
+        // 2. Restore each surviving original once, unless an identical memory is still there.
+        const present = new Set(ourEntries(data).map(e => `${e.memClusters.charKey}|${norm(e.memClusters.memory)}`));
+        const ordered = [...toRestore.values()].sort((a, b) => (a.src.created || 0) - (b.src.created || 0));
+        for (const { c, src } of ordered) {
+            const sig = `${c.key}|${norm(src.memory)}`;
+            if (present.has(sig)) continue;
+            present.add(sig);
+            await Lore.addEntry(data, entryFields(c, src, src.batchId, { created: src.created }));
+            restored++;
+        }
+    });
+    if (restored) log(`Restored ${restored} original memories after rollback`);
+}
+
+// ─── Planning ────────────────────────────────────────────────────────
+
+/**
+ * Work waiting in this chat: gaps between read batches (always repaired),
+ * and the unread tail up to the hold-back point.
+ * Returns { ranges: [{start,end,turns}], tailTurns, gapTurns }.
+ * includeHeld: also read the held-back replies (manual "Update now").
+ */
+function planWork({ includeHeld = false } = {}) {
+    const s = getSettings();
+    const store = getStore();
+    const chat = SillyTavern.getContext().chat || [];
+    if (!store) return { ranges: [], tailTurns: 0, gapTurns: 0 };
+
+    const replies = [];
+    chat.forEach((m, i) => { if (isReply(m)) replies.push(i); });
+    const hold = includeHeld ? 0 : Math.max(0, Number(s.holdBackTurns) || 0);
+    const eligibleEnd = hold ? (replies.length > hold ? replies[replies.length - hold - 1] : -1) : chat.length - 1;
+
+    // Unread spans
+    const spans = [];
+    let cursor = Math.max(0, Number(store.skipBefore) || 0);
+    for (const b of [...store.batches].sort((a, x) => a.start - x.start)) {
+        if (b.end < cursor) continue;
+        if (b.start > cursor) spans.push({ start: cursor, end: b.start - 1, gap: true });
+        cursor = Math.max(cursor, b.end + 1);
+    }
+    if (cursor <= eligibleEnd) spans.push({ start: cursor, end: eligibleEnd, gap: false });
+
+    // Split spans into batches of at most maxTurnsPerBatch replies
+    const per = Math.max(1, Number(s.maxTurnsPerBatch) || 1);
+    const ranges = [];
+    let tailTurns = 0, gapTurns = 0;
+    for (const sp of spans) {
+        let start = sp.start, count = 0;
+        for (let i = sp.start; i <= sp.end; i++) {
+            if (!isReply(chat[i])) continue;
+            count++;
+            if (count === per) {
+                ranges.push({ start, end: i, turns: count, gap: sp.gap });
+                start = i + 1;
+                count = 0;
+            }
+        }
+        if (start <= sp.end) {
+            if (sp.gap) ranges.push({ start, end: sp.end, turns: count, gap: true });
+            else if (count > 0) {
+                // Tail: end at the last reply so a trailing user message waits for its answer.
+                let last = sp.end;
+                while (last >= start && !isReply(chat[last])) last--;
+                ranges.push({ start, end: last, turns: count, gap: false });
+            }
+        }
+        const turns = ranges.filter(r => r.start >= sp.start && r.end <= sp.end).reduce((a, r) => a + r.turns, 0);
+        if (sp.gap) gapTurns += turns; else tailTurns += turns;
+    }
+    return { ranges, tailTurns, gapTurns };
+}
+
+// ─── Runner ──────────────────────────────────────────────────────────
+
+let running = false;
+let rerunWanted = false;
+const backlogDeferred = new Set();
+
+async function askBacklog(turns) {
+    const ctx = SillyTavern.getContext();
+    const html = `<h3>${TITLE}</h3><p>This chat has <b>${turns}</b> replies that have not been read for memories yet. Reading them takes about <b>${Math.ceil(turns / Math.max(1, getSettings().maxTurnsPerBatch))}</b> requests to the memory model.</p>`;
+    try {
+        const r = await ctx.callGenericPopup(html, ctx.POPUP_TYPE.TEXT, '', {
+            okButton: 'Read all now',
+            cancelButton: 'Not now',
+            customButtons: [{ text: 'Skip history, start from here', result: 2, appendAtEnd: true }],
+        });
+        if (r === ctx.POPUP_RESULT.AFFIRMATIVE || r === 1) return 'all';
+        if (r === 2) return 'skip';
+        return 'later';
+    } catch {
+        return window.confirm(`${TITLE}: read ${turns} unread replies for memories now?`) ? 'all' : 'later';
+    }
+}
+
+/**
+ * Process waiting work. force: ignore the turn threshold and backlog question.
+ */
+async function runUpdate({ force = false } = {}) {
+    const s = getSettings();
+    if (!s.enabled || !hasChat()) return;
+    if (s.paused && !force) return;
+    if (running) { rerunWanted = true; return; }
+    running = true;
+    updateButtons();
+    const chatId = currentChatId();
+    try {
+        await forkIfCopied();
+        await verifyHistory();
+        let plan = planWork({ includeHeld: force });
+        const store = getStore();
+        if (!plan.ranges.length) return;
+        const hasGaps = plan.ranges.some(r => r.gap);
+        if (!force && !hasGaps && plan.tailTurns < Math.max(1, Number(s.turnsPerUpdate) || 1)) return;
+
+        if (!force && plan.tailTurns > Number(s.backlogPromptTurns) && store.backlog !== 'done') {
+            if (backlogDeferred.has(chatId)) return;
+            const choice = await askBacklog(plan.tailTurns);
+            if (choice === 'later') { backlogDeferred.add(chatId); return; }
+            if (choice === 'skip') {
+                const tail = plan.ranges.filter(r => !r.gap);
+                store.skipBefore = (tail[tail.length - 1]?.end ?? -1) + 1;
+            }
+            store.backlog = 'done';
+            await saveStore();
+            plan = planWork({ includeHeld: force });
+        }
+
+        let done = 0, failed = false;
+        for (const r of plan.ranges) {
+            if (currentChatId() !== chatId || !getSettings().enabled) break;
+            if (getSettings().paused && !force) break;
+            const ok = await processRange(r.start, r.end);
+            if (!ok) { failed = true; break; }
+            done++;
+        }
+        if (done > 1) notify('info', `Read ${done} batches for memories.`);
+        if (failed) log('Stopped after a failed batch; will retry on the next update.');
+    } catch (e) {
+        if (e?.message === ABORTED) notify('warning', 'Memory update stopped.');
+        else { console.error(LOG, e); toastr.error(`Memory update error: ${e?.message || e}`, TITLE); }
+    } finally {
+        running = false;
+        setStatus('');
+        updateButtons();
+        updateUI();
+        if (rerunWanted) { rerunWanted = false; scheduleUpdate(); }
+    }
+}
+
+function isGenerationBusy() {
+    const ctx = SillyTavern.getContext();
+    if (ctx.streamingProcessor && !ctx.streamingProcessor.isFinished) return true;
+    const stop = document.getElementById('mes_stop');
+    return !!stop && getComputedStyle(stop).display !== 'none';
+}
+
+let updateTimer = null;
+
+/** Run an update once the delay has passed and ST has been idle a moment. */
+function scheduleUpdate() {
+    clearTimeout(updateTimer);
+    const delay = Math.max(TUNING.messageReceivedDelay, (Number(getSettings().updateDelaySeconds) || 0) * 1000);
+    let idleSince = null;
+    const tick = async () => {
+        updateTimer = null;
+        if (!getSettings().enabled) return;
+        if (isGenerationBusy()) { idleSince = null; updateTimer = setTimeout(tick, TUNING.generationIdlePoll); return; }
+        idleSince = idleSince ?? Date.now();
+        const left = TUNING.generationIdleSettle - (Date.now() - idleSince);
+        if (left > 0) { updateTimer = setTimeout(tick, left); return; }
+        await runUpdate();
+    };
+    updateTimer = setTimeout(tick, delay);
+}
+
+function stopUpdate() {
+    clearTimeout(updateTimer);
+    abortController?.abort();
+}
+
+// ─── Vector index & recall ───────────────────────────────────────────
+
+/** Embed (or sync) the memories of these characters so recall is fast. */
+async function indexCharacters(bookName, charKeys) {
+    const s = getSettings();
+    if (s.activation !== ACTIVATION.VECTOR || !charKeys.length) return;
+    try {
+        const data = await Lore.loadBook(bookName);
+        const entries = ourEntries(data);
+        for (const key of charKeys) {
+            const items = entries.filter(e => e.memClusters.charKey === key).map(e => ({ id: e.uid, text: entryMemory(e) }));
+            await Vec.indexItems(s, collectionKey(key), items);
+        }
+    } catch (e) {
+        console.warn(LOG, 'Vector indexing failed:', e);
+        notify('warning', `Could not vectorize memories: ${e.message}`);
+    }
+}
+
+async function reindexAll() {
+    const store = getStore();
+    if (!store?.bookName || !Lore.bookExists(store.bookName)) { toastr.info('No memories in this chat yet.', TITLE); return; }
+    const data = await Lore.loadBook(store.bookName);
+    const keys = [...new Set(ourEntries(data).map(e => e.memClusters.charKey))];
+    setStatus('Vectorizing…');
+    const prev = getSettings().activation;
+    getSettings().activation = ACTIVATION.VECTOR;
+    try { await indexCharacters(store.bookName, keys); } finally { getSettings().activation = prev; setStatus(''); }
+    toastr.success(`Vectorized memories for ${keys.length} character(s).`, TITLE);
+}
+
+function recentQueryText(chat) {
+    const n = Math.max(1, Number(getSettings().vecQueryMessages) || 1);
+    const picked = [];
+    for (let i = chat.length - 1; i >= 0 && picked.length < n; i--) {
+        const m = chat[i];
+        if (isStory(m) && m.mes?.trim()) picked.unshift(`${m.name}: ${m.mes.trim()}`);
+    }
+    return picked.join('\n').slice(-6000);
+}
+
+function withTimeout(p, ms) {
+    return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('recall timed out')), ms))]);
+}
+
+/** Pick a character's memories for this moment: best matches plus the newest few, in story order. */
+async function recallFor(c, entries, query, topK, recentN) {
+    const s = getSettings();
+    const mine = entries.filter(e => e.memClusters.charKey === c.key).sort(byStoryOrder);
+    if (!mine.length) return [];
+    const ids = new Set(mine.slice(-recentN).map(e => e.uid));
+    try {
+        const ranked = await withTimeout(Vec.rankItems(s, collectionKey(c.key), mine.map(e => ({ id: e.uid, text: entryMemory(e) })), query, topK, Number(s.vecThreshold) || 0), TUNING.recallTimeout);
+        for (const r of ranked) ids.add(r.id);
+    } catch (e) {
+        console.warn(LOG, `Recall for ${c.name} fell back to recent memories:`, e?.message || e);
+    }
+    return mine.filter(e => ids.has(e.uid));
+}
+
+function injectionPlacement() {
+    const s = getSettings();
+    const position = INJECTION_POSITIONS[s.injectPosition] ?? INJECTION_POSITIONS.in_chat;
+    const depth = s.injectPosition === 'chat_top' ? TUNING.topDepth : Math.max(0, Number(s.injectDepth) || 0);
+    const role = INJECTION_ROLES[s.injectRole] ?? INJECTION_ROLES.system;
+    return { position, depth, role };
+}
+
+function clearInjection() {
+    try {
+        const { setExtensionPrompt } = SillyTavern.getContext();
+        const p = injectionPlacement();
+        setExtensionPrompt(MODULE, '', p.position, p.depth, false, p.role);
+    } catch { /* ignore */ }
+}
+
+/** Build the memory block for the character about to speak. */
+async function buildRecallBlock(chat, speaker = currentSpeakerCard()) {
+    const s = getSettings();
+    const store = getStore();
+    if (!store?.bookName || !speaker || !Lore.bookExists(store.bookName)) return '';
+    const data = await Lore.loadBook(store.bookName);
+    const entries = ourEntries(data);
+    if (!entries.length) return '';
+    const query = recentQueryText(chat);
+
+    const blocks = [];
+    const add = (c, list) => {
+        if (!list.length) return;
+        blocks.push(fill(s.injectTemplate || DEFAULT_INJECT_TEMPLATE, {
+            character: c.name,
+            char: c.name,
+            memories: list.map(e => `- ${entryMemory(e)}`).join('\n'),
+        }));
+    };
+
+    add(speaker, await recallFor(speaker, entries, query, Number(s.vecTopK) || 8, Number(s.vecRecentAlways) || 0));
+
+    if (s.vecIncludeNpcs) {
+        const others = new Map();
+        for (const e of entries) {
+            const m = e.memClusters;
+            if (m.charKey !== speaker.key && m.kind !== KIND.CARD && !others.has(m.charKey)) others.set(m.charKey, { key: m.charKey, name: m.character, kind: m.kind });
+        }
+        for (const c of others.values()) {
+            if (!mentions(query, c.name)) continue;
+            add(c, await recallFor(c, entries, query, Number(s.vecNpcTopK) || 3, 1));
+        }
+    }
+    return blocks.join('\n\n');
+}
+
+/** Generate interceptor: inject the speaker's recalled memories before the prompt is built. */
+globalThis.memoryClustersGenerateInterceptor = async function (chat, _contextSize, _abort, type) {
+    const s = getSettings();
+    try {
+        if (!s.enabled || s.activation !== ACTIVATION.VECTOR || type === 'quiet' || !hasChat()) {
+            clearInjection();
+            return;
+        }
+        const text = await buildRecallBlock(chat);
+        const p = injectionPlacement();
+        SillyTavern.getContext().setExtensionPrompt(MODULE, text, p.position, p.depth, false, p.role);
+        log('Injected recall:', text);
+    } catch (e) {
+        console.warn(LOG, 'Recall failed:', e);
+        clearInjection();
+    }
+};
+
+// ─── Maintenance actions ─────────────────────────────────────────────
+
+async function rebuildChat() {
+    const store = getStore();
+    if (!store) return;
+    const ctx = SillyTavern.getContext();
+    const ok = await ctx.callGenericPopup(`<h3>${TITLE}</h3><p>Delete every memory this extension wrote for this chat and read the whole chat again?</p>`, ctx.POPUP_TYPE.CONFIRM);
+    if (!ok) return;
+    if (store.bookName && Lore.bookExists(store.bookName)) {
+        const ids = new Set(store.batches.map(b => b.id));
+        const data = await Lore.loadBook(store.bookName);
+        const keys = [...new Set(ourEntries(data).map(e => e.memClusters.charKey))];
+        await Lore.mutateBook(store.bookName, (d) => {
+            for (const e of ourEntries(d)) if (ids.has(e.memClusters.batchId)) delete d.entries[e.uid];
+        });
+        for (const k of keys) await Vec.purgeCollection(getSettings(), collectionKey(k));
+    }
+    store.batches = [];
+    store.skipBefore = 0;
+    store.backlog = 'done';
+    await saveStore();
+    updateUI();
+    await runUpdate({ force: true });
+}
+
+async function deleteMemory(uid) {
+    const store = getStore();
+    if (!store?.bookName) return;
+    await Lore.mutateBook(store.bookName, (d) => {
+        if (d.entries[uid]?.memClusters) delete d.entries[uid];
+    });
+    updateUI();
+}
+
+async function testLLM() {
+    const s = getSettings();
+    setConnStatus('loading', 'Testing the memory model…');
+    const out = await callLLM('Reply with JSON only.', 'Reply exactly with {"memories":[{"character":"Test","how":"told","source":"","memory":"Test worked.","keys":["test"]}]}');
+    const parsed = out ? parseMemories(out) : null;
+    if (parsed?.length) setConnStatus('success', `Connected (${getConnectionDisplayName(s)}) and got valid JSON back.`);
+    else if (out) setConnStatus('error', `Connected, but the reply was not the expected JSON: ${out.slice(0, 120)}`);
+    else setConnStatus('error', 'No reply. See the error notification for details.');
+}
+
+async function previewRecall() {
+    const ctx = SillyTavern.getContext();
+    if (!hasChat()) return;
+    const speaker = currentSpeakerCard() || getCards()[0];
+    if (!speaker) return;
+    let text = '';
+    try {
+        text = getSettings().activation === ACTIVATION.VECTOR ? await buildRecallBlock(ctx.chat, speaker) : '(Keyword mode: SillyTavern\'s World Info decides which entries activate.)';
+    } catch (e) {
+        text = `Recall failed: ${e.message}`;
+    }
+    await ctx.callGenericPopup(`<h3>Recall preview: ${escapeHtml(speaker.name)}</h3><pre class="mc-preview">${escapeHtml(text || '(nothing recalled)')}</pre>`, ctx.POPUP_TYPE.TEXT, '', { wide: true, allowVerticalScrolling: true });
+}
+
+// ─── UI ──────────────────────────────────────────────────────────────
+
+function setStatus(text) {
+    $('#mc_busy').text(text || '');
+}
+
+function setConnStatus(type, message) {
+    const el = $('#mc_conn_status');
+    el.removeClass('success error loading').addClass(type).text(message).show();
+    if (type !== 'loading') setTimeout(() => el.fadeOut(), 10_000);
+}
+
+function updateButtons() {
+    $('#mc_run').prop('disabled', running);
+    $('#mc_stop').prop('disabled', !running);
+}
+
+function loadSettingsIntoUI() {
+    const s = getSettings();
+    $('#mc_settings [data-setting]').each(function () {
+        const key = this.dataset.setting;
+        if (this.type === 'checkbox') this.checked = !!s[key];
+        else $(this).val(s[key]);
+    });
+    if (s.ollamaModel && !$(`#mc_ollama_model option[value="${CSS.escape(s.ollamaModel)}"]`).length) {
+        $('#mc_ollama_model').append(`<option value="${escapeHtml(s.ollamaModel)}">${escapeHtml(s.ollamaModel)}</option>`).val(s.ollamaModel);
+    }
+    refreshConditionalUI();
+}
+
+function refreshConditionalUI() {
+    const s = getSettings();
+    $('.mc-conn-block').hide();
+    $(`.mc-conn-block[data-source="${s.connectionSource}"]`).show();
+    $('.mc-vec-block').hide();
+    $(`.mc-vec-block[data-source="${s.vecSource}"]`).show();
+    $('.mc-only-vector').toggle(s.activation === ACTIVATION.VECTOR);
+    $('.mc-only-keyword').toggle(s.activation === ACTIVATION.KEYWORD);
+    $('.mc-only-fixed').toggle(s.bookMode === 'fixed');
+    $('.mc-only-perchat').toggle(s.bookMode !== 'fixed');
+    $('#mc_inject_depth_row').toggle(s.injectPosition === 'in_chat');
+    $('#mc_wi_depth_row').toggle(Number(s.wiPosition) === 4);
+    if (s.connectionSource === SOURCE.PROFILE) {
+        const sel = document.getElementById('mc_profile');
+        if (sel && !sel.dataset.populated) {
+            sel.dataset.populated = '1';
+            populateProfileDropdown(sel, s.connectionProfileId);
+        }
+    }
+}
+
+let uiTimer = null;
+function updateUI() {
+    clearTimeout(uiTimer);
+    uiTimer = setTimeout(renderStatus, 150);
+}
+
+async function renderStatus() {
+    const status = $('#mc_status');
+    const browser = $('#mc_browser');
+    if (!status.length) return;
+    if (!hasChat()) {
+        status.text('Open a chat to see its memories.');
+        browser.empty();
+        return;
+    }
+    const store = getStore();
+    const plan = planWork();
+    const chat = SillyTavern.getContext().chat;
+    const covered = store.batches.reduce((a, b) => a + (b.end - b.start + 1), 0);
+    let data = null;
+    if (store.bookName && Lore.bookExists(store.bookName)) data = await Lore.loadBook(store.bookName);
+    const entries = ourEntries(data);
+    const groups = new Map();
+    for (const e of entries) {
+        const m = e.memClusters;
+        if (!groups.has(m.charKey)) groups.set(m.charKey, { name: m.character, kind: m.kind, list: [] });
+        groups.get(m.charKey).list.push(e);
+    }
+    status.html(
+        `Lorebook: <b>${escapeHtml(store.bookName || '(created on first update)')}</b><br>` +
+        `Read: <b>${covered}</b> of ${chat.length} messages` +
+        `${store.skipBefore ? ` (history before #${store.skipBefore + 1} skipped)` : ''}` +
+        ` · Waiting: <b>${plan.tailTurns}</b> ${plan.tailTurns === 1 ? 'reply' : 'replies'}` +
+        `${plan.ranges.some(r => r.gap) ? ', <b>changed messages</b> to re-read' : ''}<br>` +
+        `Memories: <b>${entries.length}</b> across ${groups.size} ${groups.size === 1 ? 'character' : 'characters'}` +
+        `${getSettings().paused ? ' · <b>Paused</b>' : ''}`,
+    );
+
+    const howIcon = { experienced: 'fa-person-running', witnessed: 'fa-eye', told: 'fa-comment' };
+    const sorted = [...groups.values()].sort((a, b) => (a.kind === KIND.CARD ? -1 : 0) - (b.kind === KIND.CARD ? -1 : 0) || a.name.localeCompare(b.name));
+    browser.html(sorted.map(g => `
+        <details class="mc-char">
+            <summary><b>${escapeHtml(g.name)}</b> <small>${g.kind === KIND.CARD ? 'card' : g.kind === KIND.USER ? 'you' : 'side character'} · ${g.list.length}</small></summary>
+            <ul>${g.list.sort(byStoryOrder).map(e => `
+                <li>
+                    <i class="fa-solid ${howIcon[e.memClusters.how] || 'fa-circle'}" title="${escapeHtml(e.memClusters.how)}${e.memClusters.source ? ` by ${escapeHtml(e.memClusters.source)}` : ''}"></i>
+                    <span>${escapeHtml(entryMemory(e))}${e.memClusters.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}</span>
+                    <i class="fa-solid fa-trash-can mc-del" data-uid="${e.uid}" title="Delete this memory"></i>
+                </li>`).join('')}
+            </ul>
+        </details>`).join('') || '<small>No memories yet.</small>');
+}
+
+function onSettingInput(el) {
+    const s = getSettings();
+    const key = el.dataset.setting;
+    let v;
+    if (el.type === 'checkbox') v = el.checked;
+    else if (el.type === 'number' || el.type === 'range' || el.dataset.type === 'number') v = Number(el.value);
+    else v = el.value;
+    s[key] = v;
+    saveSettings();
+    refreshConditionalUI();
+
+    if (['activation', 'markVectorized', 'cardConstant', 'wiPosition', 'wiDepth', 'wiRole', 'wiOrder'].includes(key)) {
+        clearTimeout(onSettingInput.applyTimer);
+        onSettingInput.applyTimer = setTimeout(() => applyActivationSettings().then(() => {
+            if (key === 'activation' && v === ACTIVATION.VECTOR) reindexAll();
+        }), 600);
+    }
+    if (['enabled', 'paused', 'holdBackTurns', 'maxTurnsPerBatch', 'includeHidden'].includes(key)) updateUI();
+    if (key === 'enabled' && !v) clearInjection();
+}
+
+function bindUI() {
+    $(document).on('input change', '#mc_settings [data-setting]', function () { onSettingInput(this); });
+
+    $('#mc_run').on('click', () => runUpdate({ force: true }));
+    $('#mc_stop').on('click', stopUpdate);
+    $('#mc_open_book').on('click', () => {
+        const store = getStore();
+        if (!store?.bookName || !Lore.openInEditor(store.bookName)) toastr.info('No lorebook for this chat yet.', TITLE);
+    });
+    $('#mc_rebuild').on('click', rebuildChat);
+    $('#mc_reindex').on('click', reindexAll);
+    $('#mc_preview').on('click', previewRecall);
+    $('#mc_test_llm').on('click', testLLM);
+    $('#mc_test_vec').on('click', async () => {
+        setConnStatus('loading', 'Testing embeddings…');
+        const r = await Vec.testEmbeddings(getSettings());
+        setConnStatus(r.success ? 'success' : 'error', r.message);
+    });
+    $('#mc_clear_vec_cache').on('click', async () => {
+        await Vec.clearLocalCache();
+        toastr.success('Cleared the browser embedding cache.', TITLE);
+    });
+    $('#mc_ollama_fetch').on('click', async () => {
+        const s = getSettings();
+        try {
+            const models = await fetchOllamaModels(s.ollamaUrl);
+            const sel = $('#mc_ollama_model').empty().append('<option value="">-- select --</option>');
+            for (const m of models) sel.append(`<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)}</option>`);
+            sel.val(s.ollamaModel);
+            toastr.success(`Found ${models.length} models.`, TITLE);
+        } catch (e) {
+            toastr.error(e.message, TITLE);
+        }
+    });
+    $('#mc_profile_refresh').on('click', () => {
+        const sel = document.getElementById('mc_profile');
+        populateProfileDropdown(sel, getSettings().connectionProfileId);
+    });
+    $(document).on('click', '#mc_browser .mc-del', function () { deleteMemory(Number(this.dataset.uid)); });
+    $(document).on('click', '.mc-reset-prompt', function () {
+        const key = this.dataset.target;
+        getSettings()[key] = defaultSettings[key];
+        saveSettings();
+        loadSettingsIntoUI();
+    });
+}
+
+// ─── Slash commands ──────────────────────────────────────────────────
+
+function registerSlashCommands() {
+    try {
+        const { SlashCommandParser, SlashCommand } = SillyTavern.getContext();
+        if (!SlashCommandParser || !SlashCommand) return;
+        SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+            name: 'memories-update',
+            callback: async () => { await runUpdate({ force: true }); return ''; },
+            helpString: 'Memory Clusters: read any unread messages for character memories now.',
+        }));
+        SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+            name: 'memories-recall',
+            callback: async () => {
+                const ctx = SillyTavern.getContext();
+                const speaker = currentSpeakerCard() || getCards()[0];
+                return getSettings().activation === ACTIVATION.VECTOR && speaker ? await buildRecallBlock(ctx.chat, speaker) : '';
+            },
+            helpString: 'Memory Clusters: return the memories that would be recalled for the current character right now (vector mode).',
+        }));
+        SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+            name: 'memories-pause',
+            callback: async () => {
+                const s = getSettings();
+                s.paused = !s.paused;
+                saveSettings();
+                loadSettingsIntoUI();
+                updateUI();
+                return s.paused ? 'paused' : 'running';
+            },
+            helpString: 'Memory Clusters: pause or resume automatic memory updates.',
+        }));
+    } catch (e) {
+        console.warn(LOG, 'Slash commands not registered:', e);
+    }
+}
+
+// ─── Events ──────────────────────────────────────────────────────────
+
+let verifyTimer = null;
+function scheduleVerify() {
+    clearTimeout(verifyTimer);
+    verifyTimer = setTimeout(async () => {
+        if (!hasChat() || !getSettings().enabled) return;
+        if (running) { rerunWanted = true; return; }
+        try {
+            const undone = await verifyHistory();
+            if (undone) scheduleUpdate();
+        } catch (e) {
+            console.warn(LOG, 'Verify failed:', e);
+        }
+        updateUI();
+    }, TUNING.verifyDelay);
+}
+
+function onMessageReceived(idx) {
+    if (!getSettings().enabled) return;
+    const m = SillyTavern.getContext().chat?.[idx];
+    if (m && !m.is_user) scheduleUpdate();
+    updateUI();
+}
+
+async function onChatChanged() {
+    clearTimeout(updateTimer);
+    stopUpdate();
+    draftedChId = null;
+    clearInjection();
+    setTimeout(async () => {
+        if (!hasChat()) { updateUI(); return; }
+        try {
+            await forkIfCopied();
+            await verifyHistory();
+        } catch (e) {
+            console.warn(LOG, 'Chat check failed:', e);
+        }
+        updateUI();
+        if (getSettings().enabled && !getSettings().paused) scheduleUpdate();
+    }, 300);
+}
+
+// ─── Init ────────────────────────────────────────────────────────────
+
+(async function init() {
+    const ctx = SillyTavern.getContext();
+    const { eventSource, event_types } = ctx;
+    getSettings();
+
+    try {
+        const html = await (await fetch(new URL('./settings.html', import.meta.url))).text();
+        $('#extensions_settings2').append(html);
+        bindUI();
+        loadSettingsIntoUI();
+        updateButtons();
+    } catch (e) {
+        console.error(LOG, 'Could not load settings panel:', e);
+    }
+
+    eventSource.on(event_types.MESSAGE_RECEIVED, onMessageReceived);
+    eventSource.on(event_types.CHAT_CHANGED, onChatChanged);
+    for (const ev of [event_types.MESSAGE_DELETED, event_types.MESSAGE_EDITED, event_types.MESSAGE_SWIPED, event_types.MESSAGE_UPDATED]) {
+        if (ev) eventSource.on(ev, scheduleVerify);
+    }
+    if (event_types.GROUP_MEMBER_DRAFTED) eventSource.on(event_types.GROUP_MEMBER_DRAFTED, (chId) => { draftedChId = Number(chId); });
+    if (event_types.GENERATION_ENDED) eventSource.on(event_types.GENERATION_ENDED, () => { draftedChId = null; });
+    if (event_types.WORLDINFO_UPDATED) eventSource.on(event_types.WORLDINFO_UPDATED, (name) => { if (name === getStore()?.bookName) updateUI(); });
+
+    registerSlashCommands();
+    eventSource.on(event_types.APP_READY, () => {
+        updateUI();
+        console.log(LOG, `v${VERSION} loaded`);
+    });
+})();

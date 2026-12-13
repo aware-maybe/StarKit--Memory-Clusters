@@ -1,0 +1,245 @@
+<div id="mc_settings" class="memory-clusters-settings">
+    <div class="inline-drawer">
+        <div class="inline-drawer-toggle inline-drawer-header">
+            <b>Memory Clusters</b>
+            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+        </div>
+        <div class="inline-drawer-content">
+
+            <div class="mc-row">
+                <label class="checkbox_label"><input type="checkbox" data-setting="enabled"> <span>Enabled</span></label>
+                <label class="checkbox_label"><input type="checkbox" data-setting="paused"> <span>Pause automatic updates</span></label>
+            </div>
+
+            <div id="mc_status" class="mc-status"></div>
+            <div id="mc_busy" class="mc-busy"></div>
+
+            <div class="mc-buttons">
+                <button id="mc_run" class="menu_button" title="Read every unread message now, ignoring the turn threshold"><i class="fa-solid fa-play"></i> Update now</button>
+                <button id="mc_stop" class="menu_button" title="Stop the current request"><i class="fa-solid fa-stop"></i> Stop</button>
+                <button id="mc_open_book" class="menu_button" title="Open this chat's memory lorebook in the World Info editor"><i class="fa-solid fa-book"></i> Open lorebook</button>
+                <button id="mc_preview" class="menu_button" title="Show what the current character would recall right now"><i class="fa-solid fa-magnifying-glass"></i> Preview recall</button>
+                <button id="mc_rebuild" class="menu_button" title="Delete this chat's memories and read the whole chat again"><i class="fa-solid fa-rotate"></i> Rebuild</button>
+            </div>
+
+            <details class="mc-section">
+                <summary>Memories in this chat</summary>
+                <div id="mc_browser" class="mc-browser"></div>
+            </details>
+
+            <!-- ─── Update frequency ─── -->
+            <details class="mc-section">
+                <summary>Update frequency</summary>
+                <label>Update every <b>N</b> replies</label>
+                <input class="text_pole" type="number" min="1" max="50" data-setting="turnsPerUpdate">
+                <small>Memories are read once this many new character replies are waiting.</small>
+
+                <label>Hold back the newest replies</label>
+                <input class="text_pole" type="number" min="0" max="10" data-setting="holdBackTurns">
+                <small>The newest N replies are left unread so swipes and edits don't need to be undone. 0 reads right away.</small>
+
+                <label>Replies per request</label>
+                <input class="text_pole" type="number" min="1" max="30" data-setting="maxTurnsPerBatch">
+                <small>How many replies (with the user messages between them) go to the memory model at once.</small>
+
+                <label>Delay after a reply (seconds)</label>
+                <input class="text_pole" type="number" min="0" max="600" data-setting="updateDelaySeconds">
+                <small>Updates always wait until SillyTavern has finished generating; this adds extra time on top.</small>
+
+                <label>Ask before catching up on more than N replies</label>
+                <input class="text_pole" type="number" min="1" max="10000" data-setting="backlogPromptTurns">
+
+                <label class="checkbox_label"><input type="checkbox" data-setting="includeHidden"> <span>Also read hidden messages</span></label>
+                <label class="checkbox_label"><input type="checkbox" data-setting="quiet"> <span>Quiet: only show errors</span></label>
+            </details>
+
+            <!-- ─── Characters ─── -->
+            <details class="mc-section">
+                <summary>Characters</summary>
+                <small>Every character card in the chat (or every group member) gets its own memories.</small>
+                <label class="checkbox_label"><input type="checkbox" data-setting="trackNpcs"> <span>Also track named side characters (NPCs)</span></label>
+                <label class="checkbox_label"><input type="checkbox" data-setting="trackUser"> <span>Also track your persona</span></label>
+                <label>Known memories shown to the model per character</label>
+                <input class="text_pole" type="number" min="0" max="100" data-setting="knownContextCount">
+                <small>Used so the model doesn't write the same memory twice.</small>
+            </details>
+
+            <!-- ─── Lorebook ─── -->
+            <details class="mc-section">
+                <summary>Lorebook</summary>
+                <label>Lorebook</label>
+                <select class="text_pole" data-setting="bookMode">
+                    <option value="per_chat">One lorebook per chat (recommended)</option>
+                    <option value="fixed">One shared lorebook</option>
+                </select>
+                <div class="mc-only-perchat">
+                    <label>Name prefix</label>
+                    <input class="text_pole" type="text" data-setting="bookPrefix">
+                </div>
+                <div class="mc-only-fixed">
+                    <label>Shared lorebook name</label>
+                    <input class="text_pole" type="text" data-setting="fixedBookName">
+                </div>
+                <small>The lorebook is bound to the chat as its chat lorebook. If the chat already has one, memories are added to it.</small>
+
+                <label>Recall</label>
+                <select class="text_pole" data-setting="activation">
+                    <option value="vector">Vector: recall the most relevant memories (recommended)</option>
+                    <option value="keyword">Keyword: World Info activates entries by keyword</option>
+                </select>
+                <small class="mc-only-vector">Entries stay in the lorebook but are switched off for World Info; this extension recalls them instead.</small>
+                <small class="mc-only-keyword">Card characters' entries carry a character filter, so only the character speaking gets them. Side characters' entries activate when their name is mentioned.</small>
+
+                <label>Entry text</label>
+                <input class="text_pole" type="text" data-setting="entryTemplate">
+                <small><code>{{character}}</code>, <code>{{memory}}</code></small>
+
+                <div class="mc-only-keyword">
+                    <label class="checkbox_label"><input type="checkbox" data-setting="cardConstant"> <span>Card characters' memories always active</span></label>
+                    <label class="checkbox_label"><input type="checkbox" data-setting="markVectorized"> <span>Mark entries for SillyTavern's Vector Storage</span></label>
+                </div>
+
+                <label>Entry position</label>
+                <select class="text_pole" data-setting="wiPosition" data-type="number">
+                    <option value="0">Before character definitions</option>
+                    <option value="1">After character definitions</option>
+                    <option value="4">In chat at depth</option>
+                </select>
+                <div id="mc_wi_depth_row" class="mc-grid">
+                    <div><label>Depth</label><input class="text_pole" type="number" min="0" max="1000" data-setting="wiDepth"></div>
+                    <div><label>Role</label>
+                        <select class="text_pole" data-setting="wiRole" data-type="number">
+                            <option value="0">System</option><option value="1">User</option><option value="2">Assistant</option>
+                        </select>
+                    </div>
+                </div>
+                <label>Order</label>
+                <input class="text_pole" type="number" min="0" max="1000" data-setting="wiOrder">
+
+                <label class="checkbox_label"><input type="checkbox" data-setting="consolidate"> <span>Merge old memories when a character has many</span></label>
+                <div class="mc-grid">
+                    <div><label>When over</label><input class="text_pole" type="number" min="10" max="2000" data-setting="consolidateThreshold"></div>
+                    <div><label>Merge the oldest</label><input class="text_pole" type="number" min="4" max="100" data-setting="consolidateCount"></div>
+                </div>
+                <small>Merged entries remember what they came from, so undoing messages still restores the right memories.</small>
+            </details>
+
+            <!-- ─── Vectorization ─── -->
+            <details class="mc-section">
+                <summary>Vectorization</summary>
+                <label>Embedding source</label>
+                <select class="text_pole" data-setting="vecSource">
+                    <option value="st_transformers">SillyTavern local (Transformers, no setup)</option>
+                    <option value="st_vectors">SillyTavern Vector Storage's source</option>
+                    <option value="ollama">Ollama</option>
+                    <option value="openai">OpenAI-compatible</option>
+                </select>
+                <div class="mc-vec-block" data-source="st_transformers"><small>Runs on the SillyTavern server. The model downloads on first use.</small></div>
+                <div class="mc-vec-block" data-source="st_vectors"><small>Uses the source, model and API key set in Extensions → Vector Storage.</small></div>
+                <div class="mc-vec-block" data-source="ollama">
+                    <label>Ollama URL</label><input class="text_pole" type="text" data-setting="vecOllamaUrl">
+                    <label>Embedding model</label><input class="text_pole" type="text" data-setting="vecOllamaModel" placeholder="nomic-embed-text">
+                </div>
+                <div class="mc-vec-block" data-source="openai">
+                    <label>Endpoint URL</label><input class="text_pole" type="text" data-setting="vecOpenaiUrl" placeholder="https://api.openai.com/v1">
+                    <label>API key</label><input class="text_pole" type="password" data-setting="vecOpenaiKey" autocomplete="off">
+                    <label>Embedding model</label><input class="text_pole" type="text" data-setting="vecOpenaiModel" placeholder="text-embedding-3-small">
+                </div>
+
+                <div class="mc-grid">
+                    <div><label>Memories recalled</label><input class="text_pole" type="number" min="1" max="100" data-setting="vecTopK"></div>
+                    <div><label>Minimum similarity</label><input class="text_pole" type="number" min="0" max="1" step="0.05" data-setting="vecThreshold"></div>
+                    <div><label>Messages used as the query</label><input class="text_pole" type="number" min="1" max="20" data-setting="vecQueryMessages"></div>
+                    <div><label>Newest always included</label><input class="text_pole" type="number" min="0" max="50" data-setting="vecRecentAlways"></div>
+                </div>
+                <label class="checkbox_label"><input type="checkbox" data-setting="vecIncludeNpcs"> <span>Add side characters' memories when they're mentioned</span></label>
+                <label>Side character memories recalled</label>
+                <input class="text_pole" type="number" min="1" max="50" data-setting="vecNpcTopK">
+
+                <label>Injection position</label>
+                <select class="text_pole" data-setting="injectPosition">
+                    <option value="in_chat">In chat at depth</option>
+                    <option value="chat_top">Top of chat history</option>
+                    <option value="after_main">After the main prompt / story string</option>
+                    <option value="before_main">Before the main prompt</option>
+                </select>
+                <div class="mc-grid">
+                    <div id="mc_inject_depth_row"><label>Depth</label><input class="text_pole" type="number" min="0" max="100" data-setting="injectDepth"></div>
+                    <div><label>Role</label>
+                        <select class="text_pole" data-setting="injectRole">
+                            <option value="system">System</option><option value="user">User</option><option value="assistant">Assistant</option>
+                        </select>
+                    </div>
+                </div>
+                <label>Injection template <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="injectTemplate" title="Reset"></i></label>
+                <textarea class="text_pole textarea_compact" rows="4" data-setting="injectTemplate"></textarea>
+                <small><code>{{character}}</code>, <code>{{memories}}</code></small>
+
+                <div class="mc-buttons">
+                    <button id="mc_test_vec" class="menu_button"><i class="fa-solid fa-vial"></i> Test embeddings</button>
+                    <button id="mc_reindex" class="menu_button"><i class="fa-solid fa-diagram-project"></i> Re-vectorize</button>
+                    <button id="mc_clear_vec_cache" class="menu_button" title="Only affects Ollama / OpenAI-compatible sources"><i class="fa-solid fa-broom"></i> Clear cache</button>
+                </div>
+            </details>
+
+            <!-- ─── Connection ─── -->
+            <details class="mc-section">
+                <summary>Memory model connection</summary>
+                <label>Send requests through</label>
+                <select class="text_pole" data-setting="connectionSource">
+                    <option value="default">Main API (current connection)</option>
+                    <option value="profile">Connection Profile</option>
+                    <option value="ollama">Ollama</option>
+                    <option value="openai">OpenAI-compatible</option>
+                </select>
+
+                <div class="mc-conn-block" data-source="default">
+                    <label>Response length (tokens, 0 = preset default)</label>
+                    <input class="text_pole" type="number" min="0" max="32000" data-setting="summarizerResponseLength">
+                </div>
+                <div class="mc-conn-block" data-source="profile">
+                    <label>Connection Profile <i id="mc_profile_refresh" class="fa-solid fa-arrows-rotate mc-link" title="Refresh"></i></label>
+                    <select id="mc_profile" class="text_pole" data-setting="connectionProfileId"></select>
+                    <label>Response length (tokens, 0 = 4096)</label>
+                    <input class="text_pole" type="number" min="0" max="32000" data-setting="summarizerResponseLength">
+                </div>
+                <div class="mc-conn-block" data-source="ollama">
+                    <label>Ollama URL</label><input class="text_pole" type="text" data-setting="ollamaUrl">
+                    <label>Model <i id="mc_ollama_fetch" class="fa-solid fa-arrows-rotate mc-link" title="Fetch models"></i></label>
+                    <select id="mc_ollama_model" class="text_pole" data-setting="ollamaModel"><option value="">-- fetch models --</option></select>
+                </div>
+                <div class="mc-conn-block" data-source="openai">
+                    <label>Endpoint URL</label><input class="text_pole" type="text" data-setting="openaiUrl" placeholder="https://api.example.com/v1">
+                    <label>API key</label><input class="text_pole" type="password" data-setting="openaiKey" autocomplete="off">
+                    <label>Model</label><input class="text_pole" type="text" data-setting="openaiModel">
+                    <label>Max tokens (0 = provider default)</label><input class="text_pole" type="number" min="0" max="200000" data-setting="openaiMaxTokens">
+                </div>
+
+                <label>Request timeout (seconds, 0 = none)</label>
+                <input class="text_pole" type="number" min="0" max="3600" data-setting="requestTimeoutSeconds">
+
+                <div class="mc-buttons">
+                    <button id="mc_test_llm" class="menu_button"><i class="fa-solid fa-plug"></i> Test memory model</button>
+                </div>
+                <div id="mc_conn_status" class="mc-conn-status" style="display:none"></div>
+            </details>
+
+            <!-- ─── Prompts ─── -->
+            <details class="mc-section">
+                <summary>Prompts</summary>
+                <label>System prompt <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="systemPrompt" title="Reset"></i></label>
+                <textarea class="text_pole textarea_compact" rows="3" data-setting="systemPrompt"></textarea>
+
+                <label>Memory extraction prompt <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="extractPrompt" title="Reset"></i></label>
+                <textarea class="text_pole textarea_compact" rows="10" data-setting="extractPrompt"></textarea>
+                <small><code>{{cast}}</code>, <code>{{known}}</code>, <code>{{passage}}</code>, <code>{{npc_rule}}</code>, <code>{{user_rule}}</code>, <code>{{user}}</code>, <code>{{char}}</code>. The reply must be JSON shaped like the default prompt asks.</small>
+
+                <label>Merge prompt <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="consolidatePrompt" title="Reset"></i></label>
+                <textarea class="text_pole textarea_compact" rows="8" data-setting="consolidatePrompt"></textarea>
+                <small><code>{{character}}</code>, <code>{{memories}}</code>, <code>{{target}}</code></small>
+
+                <label class="checkbox_label"><input type="checkbox" data-setting="debug"> <span>Debug logging (browser console)</span></label>
+            </details>
+        </div>
+    </div>
+</div>

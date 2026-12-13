@@ -1,0 +1,13 @@
+{
+    "display_name": "StarKit Memory Clusters",
+    "loading_order": 60,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "generate_interceptor": "memoryClustersGenerateInterceptor",
+    "author": "aware-maybe",
+    "version": "1.0.0",
+    "homePage": "https://github.com/aware-maybe/StarKit--Memory-Clusters",
+    "auto_update": true
+}
