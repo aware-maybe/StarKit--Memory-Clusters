@@ -46,7 +46,7 @@
                     <small id="mc_range_hint" class="mc-hint" style="display:none"></small>
                     <small class="mc-hint">To select a run of memories, press "Select range" and tap the first and then the last one. With a keyboard you can also hold Shift while ticking the last one.</small>
                     <div class="mc-assign-row">
-                        <input id="mc_assign_name" class="text_pole" type="text" list="mc_thread_names" maxlength="60" placeholder="Storyline (pick one or type a new name)">
+                        <input id="mc_assign_name" class="text_pole" type="text" autocomplete="off" list="mc_thread_names" maxlength="60" placeholder="Storyline (pick one or type a new name)">
                         <datalist id="mc_thread_names"></datalist>
                         <div id="mc_assign_go" class="menu_button" title="Put the selected memories in this storyline"><i class="fa-solid fa-tag"></i> Assign</div>
                         <div id="mc_assign_clear" class="menu_button" title="Take the selected memories out of their storyline"><i class="fa-solid fa-tag"></i><i class="fa-solid fa-xmark"></i> Remove</div>
@@ -54,7 +54,7 @@
                     <div class="mc-assign-row">
                         <div class="mc-date-pick">
                             <select id="mc_date_pick" class="text_pole mc-date-sel" title="A date already in use, or New date… to type one"><option value="">Choose a date…</option><option value="__new">New date…</option></select>
-                            <input id="mc_date_value" class="text_pole mc-date-new" type="text" maxlength="60" placeholder="e.g. Day 3, evening" style="display:none">
+                            <input id="mc_date_value" class="text_pole mc-date-new" type="text" autocomplete="off" maxlength="60" placeholder="e.g. Day 3, evening" style="display:none">
                         </div>
                         <div id="mc_date_go" class="menu_button" title="Give the selected memories this in-story date"><i class="fa-regular fa-calendar"></i> Set date</div>
                         <div id="mc_date_clear" class="menu_button" title="Take the in-story date off the selected memories"><i class="fa-regular fa-calendar-xmark"></i> Remove</div>

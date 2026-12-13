@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '1.11.0';
+const VERSION = '1.11.1';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
@@ -2100,7 +2100,7 @@ function memoryFieldsHtml(v, who) {
             </label>
             <label title="The storyline this memory belongs to. Smart recall favours memories from storylines that are active right now.">
                 <small>Storyline</small>
-                <input type="text" class="text_pole mc-edit-thread" maxlength="60" value="${escapeHtml(v.thread || '')}">
+                <input type="text" class="text_pole mc-edit-thread" autocomplete="off" maxlength="60" value="${escapeHtml(v.thread || '')}">
             </label>
         </div>
         <div class="mc-edit-row mc-edit-row-even">
@@ -2875,7 +2875,7 @@ function dateOptions(current, { none = 'No date' } = {}) {
 function datePickHtml(value, selClass = '', inputClass = '') {
     return `<div class="mc-date-pick">
         <select class="text_pole mc-date-sel ${selClass}">${dateOptions(value)}</select>
-        <input type="text" class="text_pole mc-date-new ${inputClass}" maxlength="60" placeholder="e.g. Day 3, evening" style="display:none">
+        <input type="text" class="text_pole mc-date-new ${inputClass}" autocomplete="off" maxlength="60" placeholder="e.g. Day 3, evening" style="display:none">
     </div>`;
 }
 
@@ -2990,7 +2990,7 @@ function openRenameDate(date, row) {
     const n = dateCounts.get(date) || 0;
     $(row).addClass('mc-editing').hide().after(`<div class="mc-date-form mc-edit-form">
         <label><small>Change "${escapeHtml(date)}" on all ${n} ${n === 1 ? 'memory' : 'memories'} to</small>
-        <input type="text" class="text_pole mc-date-to" maxlength="60" value="${escapeHtml(date)}"></label>
+        <input type="text" class="text_pole mc-date-to" autocomplete="off" maxlength="60" value="${escapeHtml(date)}"></label>
         <small class="mc-hint">Typing a date already in use combines the two. Merged memories dated from or to it are changed too. Leave it empty to take the date off.</small>
         ${formButtons('Change')}</div>`);
     const form = $(row).next('.mc-date-form')[0];
