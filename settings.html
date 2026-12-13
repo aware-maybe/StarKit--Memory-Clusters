@@ -37,10 +37,19 @@
                         <div id="mc_assign_go" class="menu_button" title="Put the selected memories in this storyline"><i class="fa-solid fa-tag"></i> Assign</div>
                         <div id="mc_assign_clear" class="menu_button" title="Take the selected memories out of their storyline"><i class="fa-solid fa-tag"></i><i class="fa-solid fa-xmark"></i> Remove</div>
                     </div>
-                    <small>Storylines you set here (or in the editor) are kept when you regroup with AI.</small>
+                    <div class="mc-assign-row">
+                        <input id="mc_date_value" class="text_pole" type="text" list="mc_date_names" maxlength="60" placeholder="In-story date (e.g. Day 3, evening)">
+                        <datalist id="mc_date_names"></datalist>
+                        <div id="mc_date_go" class="menu_button" title="Give the selected memories this in-story date"><i class="fa-regular fa-calendar"></i> Set date</div>
+                        <div id="mc_date_clear" class="menu_button" title="Take the in-story date off the selected memories"><i class="fa-regular fa-calendar-xmark"></i> Remove</div>
+                    </div>
+                    <small>Storylines you set here (or in the editor) are kept when you regroup with AI. In-story dates are sent to the model in front of each memory.</small>
                 </div>
                 <small>Memories are listed in story order. Use the arrows or drag the grip to move one; <i class="fa-solid fa-pen"></i> edits, <i class="fa-solid fa-trash-can"></i> deletes.</small>
                 <div id="mc_browser" class="mc-browser"></div>
+                <label class="checkbox_label" title="Off: only memories you date get a date (and re-read messages keep theirs). On: every new memory is given the latest in-story date before it, so you only change the date when time moves on in the story.">
+                    <input type="checkbox" data-setting="dateCarryForward"> <span>New memories take the latest in-story date</span>
+                </label>
                 <label class="checkbox_label"><input type="checkbox" data-setting="confirmDelete"> <span>Ask before deleting a memory</span></label>
             </details>
 
@@ -128,7 +137,7 @@
 
                 <label>Entry text</label>
                 <input class="text_pole" type="text" data-setting="entryTemplate">
-                <small><code>{{character}}</code>, <code>{{memory}}</code></small>
+                <small><code>{{character}}</code>, <code>{{memory}}</code>, <code>{{date}}</code> (the in-story date; if the template leaves it out, a dated memory is written as <code>[date] memory</code>)</small>
 
                 <div class="mc-only-keyword">
                     <label class="checkbox_label"><input type="checkbox" data-setting="cardConstant"> <span>Card characters' memories always active</span></label>

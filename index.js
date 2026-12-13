@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
@@ -302,6 +302,9 @@ const defaultSettings = Object.freeze({
     digestEvery: 12,            // new memories before the overview is rewritten
     digestWords: 200,
     digestPrompt: DEFAULT_DIGEST_PROMPT,
+
+    // In-story dates
+    dateCarryForward: false,    // new memories take the latest in-story date before them
 
     // Storylines
     offerRegroup: true,         // after a whole-chat read, offer to regroup by storyline
@@ -682,13 +685,38 @@ function settleOrder(list, starts = batchStarts()) {
 /** Memory text of an entry: the stored memory, or the content if edited by hand. */
 function entryMemory(e) {
     const meta = e.memClusters;
-    const rendered = renderContent(meta.character, meta.memory);
-    if (e.content === rendered || !e.content) return meta.memory;
+    if (!e.content) return meta.memory;
+    if (e.content === renderContent(meta.character, meta.memory, meta.date)) return meta.memory;
+    if (meta.date && e.content === renderContent(meta.character, meta.memory)) return meta.memory;   // not re-rendered yet
     return e.content;
 }
 
-function renderContent(character, memory) {
-    return fill(getSettings().entryTemplate || DEFAULT_ENTRY_TEMPLATE, { character, memory, char: character });
+/** Lorebook entry text. The in-story date goes in front of the memory unless the template places {{date}} itself. */
+function renderContent(character, memory, date = '') {
+    const template = getSettings().entryTemplate || DEFAULT_ENTRY_TEMPLATE;
+    const shown = date && !template.includes('{{date}}') ? `[${date}] ${memory}` : memory;
+    return fill(template, { character, memory: shown, char: character, date: date || '' });
+}
+
+/** In-story date as stored: trimmed, one line, at most 60 characters. */
+function cleanDate(v) {
+    return String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+}
+
+/** Memory text as the model sees it: with its in-story date in front, if it has one. */
+function datedMemory(e) {
+    const d = e.memClusters.date;
+    const text = entryMemory(e);
+    return d && !text.startsWith(`[${d}]`) ? `[${d}] ${text}` : text;
+}
+
+/** Date for a merged entry: the one date, or "first – last". */
+function dateSpan(dates) {
+    const list = dates.filter(Boolean);
+    if (!list.length) return '';
+    const first = list[0].split(' – ')[0];
+    const last = list[list.length - 1].split(' – ').pop();
+    return cleanDate(first === last ? first : `${first} – ${last}`);
 }
 
 function entryKeys(c, keys, memory) {
@@ -722,11 +750,12 @@ function clampImportance(v) {
 function entryFields(c, mem, batchId, extraMeta = {}) {
     const s = getSettings();
     const memory = String(mem.memory).trim();
+    const date = cleanDate(mem.date);
     const keys = entryKeys(c, mem.keys, memory);
     const isCard = c.kind === KIND.CARD;
     const fields = {
         comment: `🧠 ${c.name}: ${memory.length > TUNING.commentPreview ? memory.slice(0, TUNING.commentPreview) + '…' : memory}`,
-        content: renderContent(c.name, memory),
+        content: renderContent(c.name, memory, date),
         key: isCard ? keys : [c.name],
         keysecondary: isCard ? [] : keys,
         selective: true,
@@ -754,6 +783,7 @@ function entryFields(c, mem, batchId, extraMeta = {}) {
             importance: clampImportance(mem.importance),
             thread: typeof mem.thread === 'string' ? mem.thread.trim().slice(0, 60) : '',
             entities: cleanEntities(mem.entities),
+            ...(date ? { date } : {}),
             created: Date.now(),
             ...extraMeta,
         },
@@ -1025,7 +1055,7 @@ async function buildKnownBlock(cast, data, passage) {
             const ids = new Set([...ranked.map(r => r.id), ...mine.slice(-Math.floor(n / 2)).map(e => e.uid)]);
             picked = mine.filter(e => ids.has(e.uid));
         }
-        const lines = picked.map(e => `- ${entryMemory(e)}`).join('\n') || '(nothing yet)';
+        const lines = picked.map(e => `- ${datedMemory(e)}`).join('\n') || '(nothing yet)';
         blocks.push(`### ${c.name}${c.kind === KIND.NPC ? ' (side character)' : ''}\n${lines}`);
     }
     return blocks.join('\n\n') || '(nothing yet)';
@@ -1121,6 +1151,12 @@ async function processRange(start, end) {
     batch.activeThreads = parseActiveThreads(raw);
     const touched = new Set();
     let added = 0;
+    // In-story date for the new memories: the one these messages had before they were re-read,
+    // otherwise (if turned on) the latest date earlier in the story.
+    const carried = (store.carryDates || []).filter(x => x.start <= end && x.end >= start);
+    let newDate = carried[0]?.date || '';
+    if (!newDate && getSettings().dateCarryForward) newDate = latestDateBefore(data, start);
+    store.carryDates = (store.carryDates || []).filter(x => !carried.includes(x));
     await Lore.mutateBook(bookName, async (bookData) => {
         const existing = new Set(ourEntries(bookData).map(e => `${e.memClusters.charKey}|${norm(e.memClusters.memory)}`));
         for (const [seq, m] of memories.entries()) {
@@ -1129,7 +1165,7 @@ async function processRange(start, end) {
             const sig = `${c.key}|${norm(m.memory)}`;
             if (existing.has(sig)) continue;
             existing.add(sig);
-            await Lore.addEntry(bookData, entryFields(c, m, batch.id, { seq, pos: start + Math.min(0.99, (seq + 1) / 200) }));
+            await Lore.addEntry(bookData, entryFields(c, newDate && !m.date ? { ...m, date: newDate } : m, batch.id, { seq, pos: start + Math.min(0.99, (seq + 1) / 200) }));
             touched.add(c.key);
             added++;
         }
@@ -1148,6 +1184,18 @@ async function processRange(start, end) {
     }
     await indexCharacters(bookName, [...touched]);
     return true;
+}
+
+/** The in-story date of the latest dated memory before this message index. */
+function latestDateBefore(data, index) {
+    const starts = batchStarts();
+    let best = null;
+    for (const e of ourEntries(data)) {
+        if (!e.memClusters.date) continue;
+        const k = storyKey(e, starts);
+        if (k < index && (!best || k > best.k)) best = { k, date: e.memClusters.date };
+    }
+    return best?.date || '';
 }
 
 function insertBatch(store, batch) {
@@ -1179,7 +1227,7 @@ async function maybeConsolidate(bookName, charKey) {
         character: meta0.character,
         char: meta0.character,
         target,
-        memories: pool.map((e, i) => `${i + 1}. ${e.memClusters.memory} (storyline: ${e.memClusters.thread || 'none'}; importance: ${e.memClusters.importance || 5})`).join('\n'),
+        memories: pool.map((e, i) => `${i + 1}. ${e.memClusters.memory} (${e.memClusters.date ? `when: ${e.memClusters.date}; ` : ''}storyline: ${e.memClusters.thread || 'none'}; importance: ${e.memClusters.importance || 5})`).join('\n'),
     });
     setStatus(`Consolidating ${meta0.character}'s memories…`);
     const raw = await callLLM(s.systemPrompt || DEFAULT_SYSTEM_PROMPT, prompt);
@@ -1191,7 +1239,7 @@ async function maybeConsolidate(bookName, charKey) {
     // merged entries again would otherwise multiply it with each merge.
     const sources = dedupeSources(pool.flatMap(e => e.memClusters.sources?.length
         ? e.memClusters.sources
-        : [{ sid: e.memClusters.id, batchId: e.memClusters.batchId, memory: e.memClusters.memory, keys: e.memClusters.keys, how: e.memClusters.how, source: e.memClusters.source, created: e.memClusters.created, importance: e.memClusters.importance, thread: e.memClusters.thread, entities: e.memClusters.entities, seq: e.memClusters.seq, anchor: e.memClusters.anchor, frac: e.memClusters.frac, pos: storyKey(e) }]));
+        : [{ sid: e.memClusters.id, batchId: e.memClusters.batchId, memory: e.memClusters.memory, keys: e.memClusters.keys, how: e.memClusters.how, source: e.memClusters.source, created: e.memClusters.created, importance: e.memClusters.importance, thread: e.memClusters.thread, entities: e.memClusters.entities, seq: e.memClusters.seq, anchor: e.memClusters.anchor, frac: e.memClusters.frac, pos: storyKey(e), date: e.memClusters.date }]));
     const newest = sources.reduce((a, b) => (b.created > a.created ? b : a), sources[0]);
     const c = { key: charKey, name: meta0.character, kind: meta0.kind, filter: pool[0].characterFilter?.names?.[0] || charKey.replace(/^card:/, '') };
 
@@ -1203,6 +1251,7 @@ async function maybeConsolidate(bookName, charKey) {
         const threadCounts = new Map();
         for (const e of pool) if (e.memClusters.thread) threadCounts.set(e.memClusters.thread, (threadCounts.get(e.memClusters.thread) || 0) + 1);
         const commonThread = [...threadCounts].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+        const mergedDate = dateSpan(pool.map(e => e.memClusters.date));
         const entities = [];
         const seenEnt = new Set();
         for (const e of pool) for (const ent of e.memClusters.entities || []) {
@@ -1215,6 +1264,7 @@ async function maybeConsolidate(bookName, charKey) {
                 importance: m.importance ?? maxImportance,
                 thread: m.thread || commonThread,
                 entities,
+                date: mergedDate,
             }, newest.batchId, { sources, consolidated: true }));
         }
     });
@@ -1249,7 +1299,7 @@ async function maybeUpdateDigest(bookName, charKey, { force = false } = {}) {
         character: meta0.character,
         char: meta0.character,
         previous: old && !force ? digestText(old) : '(none yet)',
-        memories: pick.map(e => `- [${e.memClusters.importance || 5}] ${entryMemory(e)}`).join('\n'),
+        memories: pick.map(e => `- [${e.memClusters.importance || 5}] ${datedMemory(e)}`).join('\n'),
         words: Number(s.digestWords) || 200,
     });
     setStatus(`Writing ${meta0.character}'s overview…`);
@@ -1386,7 +1436,12 @@ async function verifyHistory() {
     // Remove the memories first: if that fails, the batches stay recorded and
     // the rollback is tried again, instead of the messages being read twice.
     if (store.bookName && Lore.bookExists(store.bookName) && !store.sharedFork) {
-        await removeBatchEntries(store.bookName, staleIds);
+        const lostDates = await removeBatchEntries(store.bookName, staleIds);
+        // Remember the dates of what was undone: memories read again from those messages get them back.
+        for (const b of stale) {
+            const date = lostDates?.get(b.id);
+            if (date) (store.carryDates = store.carryDates || []).push({ start: b.start, end: b.end, date });
+        }
     }
     store.batches = store.batches.filter(b => !staleIds.has(b.id));
     store.sharedFork = false;
@@ -1398,6 +1453,7 @@ async function verifyHistory() {
 
 async function removeBatchEntries(bookName, batchIds) {
     let restored = 0;
+    const lostDates = new Map();   // batchId -> Map(date -> count), so re-read memories get their date back
     await Lore.mutateBook(bookName, async (data) => {
         // 1. Remove entries from undone batches. A merged entry goes if any of its
         //    sources was undone; its surviving sources come back unmerged.
@@ -1413,6 +1469,10 @@ async function removeBatchEntries(bookName, batchIds) {
                 const p = entryPlace(e, starts);
                 if (p.anchor !== POS && batchIds.has(p.anchor)) setPlace(m, { anchor: POS, frac: p.key }, starts);
                 continue;
+            }
+            if (m.date && batchIds.has(m.batchId)) {
+                if (!lostDates.has(m.batchId)) lostDates.set(m.batchId, new Map());
+                lostDates.get(m.batchId).set(m.date, (lostDates.get(m.batchId).get(m.date) || 0) + 1);
             }
             delete data.entries[e.uid];
             removedKeys.add(m.charKey);
@@ -1438,6 +1498,7 @@ async function removeBatchEntries(bookName, batchIds) {
         }
     });
     if (restored) log(`Restored ${restored} original memories after rollback`);
+    return new Map([...lostDates].map(([id, m]) => [id, [...m].sort((a, b) => b[1] - a[1])[0][0]]));
 }
 
 // ─── Planning ────────────────────────────────────────────────────────
@@ -1749,7 +1810,7 @@ async function buildRecallBlock(chat, speaker = currentSpeakerCard()) {
         const dg = s.digestEnabled ? digestFor(data, c.key) : null;
         if (!list.length && !dg) return;
         const digest = dg ? `Overview: ${digestText(dg)}` : '';
-        const memories = list.map(e => `- ${entryMemory(e)}`).join('\n');
+        const memories = list.map(e => `- ${datedMemory(e)}`).join('\n');
         let tpl = s.injectTemplate || DEFAULT_INJECT_TEMPLATE;
         if (digest && !tpl.includes('{{digest}}')) tpl = tpl.replace('{{memories}}', '{{digest}}\n{{memories}}');
         blocks.push(fill(tpl, { character: c.name, char: c.name, digest, memories }).replace(/\n\s*\n/g, '\n').trim());
@@ -1869,7 +1930,7 @@ function memoryFieldsHtml(v, who) {
     return `
         <label><small>What ${escapeHtml(who)} remembers</small>
         <textarea class="text_pole mc-edit-text" rows="3" placeholder="Write it from what ${escapeHtml(who)} saw, did or was told.">${escapeHtml(v.memory || '')}</textarea></label>
-        <div class="mc-edit-row">
+        <div class="mc-edit-row mc-edit-row-even">
             <label title="How the character came to know this.">
                 <small>How</small>
                 <select class="text_pole mc-edit-how">${Object.entries(HOW_LABELS).map(([k, l]) => `<option value="${k}" ${v.how === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -1889,10 +1950,16 @@ function memoryFieldsHtml(v, who) {
                 <input type="text" class="text_pole mc-edit-thread" maxlength="60" value="${escapeHtml(v.thread || '')}">
             </label>
         </div>
-        <label title="Comma-separated. Used by keyword mode and shown to the memory model; leave empty to pick names from the text.">
-            <small>Keywords</small>
-            <input type="text" class="text_pole mc-edit-keys" value="${escapeHtml((v.keys || []).join(', '))}">
-        </label>`;
+        <div class="mc-edit-row mc-edit-row-even">
+            <label title="When this happened in the story, in any form: &quot;Day 3, evening&quot;, &quot;12 Frostmoon 1203&quot;, &quot;the night of the ball&quot;. Sent to the model in front of the memory. Leave empty for none.">
+                <small>In-story date</small>
+                <input type="text" class="text_pole mc-edit-date" maxlength="60" list="mc_date_names" value="${escapeHtml(v.date || '')}" placeholder="e.g. Day 3, evening">
+            </label>
+            <label title="Comma-separated. Used by keyword mode and shown to the memory model; leave empty to pick names from the text.">
+                <small>Keywords</small>
+                <input type="text" class="text_pole mc-edit-keys" value="${escapeHtml((v.keys || []).join(', '))}">
+            </label>
+        </div>`;
 }
 
 function editFormHtml(e) {
@@ -1945,7 +2012,9 @@ function wireForm(form) {
         $(form).find('.mc-add-newname').toggle(this.value === '__new');
     });
     $(form).find('.mc-edit-text').trigger('focus');
-    form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    form.scrollIntoView({ block: 'nearest' });
+    // A form taller than the list: keep its buttons in view.
+    form.querySelector('.mc-edit-buttons')?.scrollIntoView({ block: 'nearest' });
 }
 
 async function openEditor(uid, anchor) {
@@ -2001,6 +2070,7 @@ function readMemoryForm(f, fallbackName) {
         source: String(f.find('.mc-edit-source').val() || '').trim().slice(0, 60),
         importance: clampImportance(f.find('.mc-edit-importance').val()),
         thread: String(f.find('.mc-edit-thread').val() || '').trim().slice(0, 60),
+        date: cleanDate(f.find('.mc-edit-date').val()),
         keys: entryKeys({ name: fallbackName }, String(f.find('.mc-edit-keys').val() || '').split(','), text),
     };
 }
@@ -2037,12 +2107,22 @@ async function saveEdit(form) {
         }
         const v = readMemoryForm(f, m.character);
         const textChanged = text !== entryMemory(e);
-        const same = !textChanged && v.how === m.how && v.source === (m.source || '') && v.importance === clampImportance(m.importance)
+        const same = !textChanged && v.date === (m.date || '') && v.how === m.how && v.source === (m.source || '') && v.importance === clampImportance(m.importance)
             && v.thread === (m.thread || '') && v.keys.join('\n') === (m.keys || []).join('\n');
         if (same) { result = { unchanged: true, m }; return; }
+        const onlyDate = !textChanged && v.how === m.how && v.source === (m.source || '') && v.importance === clampImportance(m.importance)
+            && v.thread === (m.thread || '') && v.keys.join('\n') === (m.keys || []).join('\n');
+        if (onlyDate) {
+            // Like dating in batches: not an edit, so the memory can still be merged.
+            if (v.date) m.date = v.date; else delete m.date;
+            e.content = renderContent(m.character, m.memory, m.date);
+            result = { m, dateOnly: true };
+            return;
+        }
         if (v.thread !== (m.thread || '')) m.threadLocked = true;
         Object.assign(m, { memory: text, how: v.how, source: v.source, importance: v.importance, thread: v.thread, keys: v.keys, edited: true, editedAt: Date.now() });
-        e.content = renderContent(m.character, text);
+        if (v.date) m.date = v.date; else delete m.date;
+        e.content = renderContent(m.character, text, m.date);
         e.comment = `🧠 ${m.character}: ${text.length > TUNING.commentPreview ? text.slice(0, TUNING.commentPreview) + '…' : text}`;
         if (m.kind === KIND.CARD) { e.key = v.keys; e.keysecondary = []; }
         else { e.key = [m.character]; e.keysecondary = v.keys; }
@@ -2056,7 +2136,9 @@ async function saveEdit(form) {
     if (!result) { toastr.warning('That memory no longer exists.', TITLE); updateUI(); return; }
     if (result.unchanged) { updateUI(); return; }
     const m = result.m;
-    toastr.success(`Saved your edit to ${m.digest ? 'the overview' : 'a memory'} of ${m.character}.`, TITLE, { timeOut: 3000 });
+    toastr.success(result.dateOnly
+        ? (m.date ? `Dated a memory of ${m.character} "${m.date}".` : `Removed the in-story date from a memory of ${m.character}.`)
+        : `Saved your edit to ${m.digest ? 'the overview' : 'a memory'} of ${m.character}.`, TITLE, { timeOut: 3000 });
     if (!m.digest && result.textChanged) await indexCharacters(store.bookName, [m.charKey]);
     updateUI();
 }
@@ -2199,13 +2281,13 @@ function collectThreads(entries) {
 }
 
 function threadSig(list) {
-    return Vec.hashText(list.map(e => `${e.uid}:${entryMemory(e)}`).join('\n'));
+    return Vec.hashText(list.map(e => `${e.uid}:${e.memClusters.date || ''}:${entryMemory(e)}`).join('\n'));
 }
 
 function memoryLine(e) {
     const m = e.memClusters;
     const how = m.how === 'told' ? `told${m.source ? ` by ${m.source}` : ''}` : m.how === 'witnessed' ? `saw${m.source ? ` ${m.source}` : ' it'}` : 'experienced it';
-    return `[${m.character}, ${how}] ${entryMemory(e)}`;
+    return `[${m.character}, ${how}${m.date ? `, ${m.date}` : ''}] ${entryMemory(e)}`;
 }
 
 function parseAssign(raw) {
@@ -2414,6 +2496,37 @@ async function renameThread(key) {
     updateUI();
 }
 
+/** Set the in-story date of memories ('' removes it). Not counted as an edit: they can still be merged. */
+async function assignDate(uids, date) {
+    const store = getStore();
+    if (!store?.bookName || !Lore.bookExists(store.bookName) || !uids.length) return 0;
+    const value = cleanDate(date);
+    let n = 0;
+    await Lore.mutateBook(store.bookName, (d) => {
+        for (const uid of uids) {
+            const e = d.entries[uid];
+            const m = e?.memClusters;
+            if (!m || m.digest) continue;
+            const auto = entryMemory(e) === m.memory;   // content not hand-edited in the World Info editor
+            if (value) m.date = value; else delete m.date;
+            if (auto) e.content = renderContent(m.character, m.memory, m.date);
+            n++;
+        }
+    });
+    return n;
+}
+
+/** Dates in use, in story order, for the date pickers. */
+function refreshDateList(entries) {
+    const seen = new Set();
+    const list = [];
+    for (const e of [...entries].sort(byStoryOrder)) {
+        const d = e.memClusters.date;
+        if (d && !seen.has(d)) { seen.add(d); list.push(d); }
+    }
+    $('#mc_date_names').html(list.map(d => `<option value="${escapeHtml(d)}"></option>`).join(''));
+}
+
 /** Put memories in a storyline ('' removes it). Marks them as set by hand. */
 async function assignThread(uids, name) {
     const store = getStore();
@@ -2445,6 +2558,7 @@ function renderThreads(data) {
     const entries = ourEntries(data);
     const threads = collectThreads(entries);
     refreshThreadFilter(threads);
+    refreshDateList(entries);
     const none = entries.filter(e => !e.memClusters.thread).length;
     const active = activeThreadSet();
     const sums = store.threadSummaries || {};
@@ -2488,7 +2602,7 @@ function renderAssignBar() {
     $('#mc_select_toggle').toggleClass('mc-on', selectMode).html(selectMode ? '<i class="fa-solid fa-check-double"></i> Done selecting' : '<i class="fa-regular fa-square-check"></i> Select');
     bar.toggle(selectMode);
     $('#mc_selected_count').text(selectedUids.size);
-    $('#mc_assign_go, #mc_assign_clear').toggleClass('disabled', !selectedUids.size);
+    $('#mc_assign_go, #mc_assign_clear, #mc_date_go, #mc_date_clear').toggleClass('disabled', !selectedUids.size);
 }
 
 // ─── UI ──────────────────────────────────────────────────────────────
@@ -2626,7 +2740,7 @@ async function renderStatus() {
             ${dg ? `<div class="mc-digest"><i class="fa-solid fa-book-open" title="Overview"></i> <span>${escapeHtml(digestText(dg))}${dg.memClusters.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you"></i>' : ''}</span> <i class="fa-solid fa-pen mc-edit" data-uid="${dg.uid}" title="Edit this overview"></i> <i class="fa-solid fa-trash-can mc-del" data-uid="${dg.uid}" title="Delete this overview (it will be rewritten)"></i></div>` : ''}
             <ul class="mc-list" data-key="${escapeHtml(g.key)}">${g.list.sort(byStoryOrder).map((e, i, all) => {
                 const m = e.memClusters;
-                const info = `${m.how}${m.source ? ` by ${m.source}` : ''} · importance ${m.importance || 5}${m.thread ? ` · ${m.thread}` : ''}`;
+                const info = `${m.date ? `${m.date} · ` : ''}${m.how}${m.source ? ` by ${m.source}` : ''} · importance ${m.importance || 5}${m.thread ? ` · ${m.thread}` : ''}`;
                 return `
                 <li data-uid="${e.uid}" class="${selectedUids.has(e.uid) ? 'mc-picked' : ''}">
                     ${selectMode ? `<input type="checkbox" class="mc-pick" data-uid="${e.uid}" ${selectedUids.has(e.uid) ? 'checked' : ''} title="Select">` : ''}
@@ -2636,7 +2750,7 @@ async function renderStatus() {
                         <i class="fa-solid fa-chevron-down mc-down ${i === all.length - 1 ? 'mc-off' : ''}" data-uid="${e.uid}" title="Move later"></i>
                     </span>` : ''}
                     <i class="fa-solid ${howIcon[m.how] || 'fa-circle'}" title="${escapeHtml(info)}"></i>
-                    <span title="${escapeHtml(info)}">${escapeHtml(entryMemory(e))}${m.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}${(m.importance || 0) >= 8 ? ' <i class="fa-solid fa-star mc-important" title="important"></i>' : ''}${m.manual ? ' <i class="fa-solid fa-user-plus mc-edited" title="added by you: kept if messages are rolled back, never merged"></i>' : m.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you: kept if its messages are rolled back, never merged"></i>' : ''}</span>
+                    <span title="${escapeHtml(info)}">${m.date ? `<small class="mc-date" title="In-story date">${escapeHtml(m.date)}</small> ` : ''}${escapeHtml(entryMemory(e))}${m.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}${(m.importance || 0) >= 8 ? ' <i class="fa-solid fa-star mc-important" title="important"></i>' : ''}${m.manual ? ' <i class="fa-solid fa-user-plus mc-edited" title="added by you: kept if messages are rolled back, never merged"></i>' : m.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you: kept if its messages are rolled back, never merged"></i>' : ''}</span>
                     <i class="fa-solid fa-pen mc-edit" data-uid="${e.uid}" title="Edit this memory"></i>
                     <i class="fa-solid fa-trash-can mc-del" data-uid="${e.uid}" title="Delete this memory"></i>
                 </li>`;
@@ -2806,6 +2920,20 @@ function bindUI() {
         $('#mc_assign_name').val('');
         updateUI();
     };
+    const doDate = async (clear) => {
+        if (!selectedUids.size) { toastr.info('Select some memories first.', TITLE); return; }
+        const date = clear ? '' : cleanDate($('#mc_date_value').val());
+        if (!clear && !date) { toastr.info('Type or pick an in-story date.', TITLE); $('#mc_date_value').trigger('focus'); return; }
+        const n = await assignDate([...selectedUids], date);
+        if (!n) return;
+        toastr.success(clear ? `Removed the in-story date from ${n} ${n === 1 ? 'memory' : 'memories'}.` : `Dated ${n} ${n === 1 ? 'memory' : 'memories'} "${date}".`, TITLE, { timeOut: 3000 });
+        selectedUids.clear();
+        $('#mc_date_value').val('');
+        updateUI();
+    };
+    $('#mc_date_go').on('click', () => doDate(false));
+    $('#mc_date_clear').on('click', () => doDate(true));
+    $('#mc_date_value').on('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); doDate(false); } });
     $('#mc_assign_go').on('click', () => doAssign(false));
     $('#mc_assign_clear').on('click', () => doAssign(true));
     $('#mc_assign_name').on('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); doAssign(false); } });

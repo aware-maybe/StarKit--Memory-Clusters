@@ -34,6 +34,14 @@ The Storylines section of the panel lists every storyline in the order it first 
 
 **Assigning storylines by hand.** "Select" in the memory list adds a checkbox to every memory, across all characters. Tick the ones you want (or filter the list to a storyline and use "select all shown"), then type or pick a storyline and press "Assign", or "Remove" to take them out of their storyline. A name typed in a different case joins the existing storyline. Storylines set this way, in the editor, or on a memory you add are marked as yours and are kept when you regroup. "Show memories" on a storyline, or the storyline dropdown above the list, filters the list to that storyline; while filtering or selecting, the move arrows are hidden.
 
+## In-story dates
+
+Any memory can carry an in-story date, written however your story keeps time: "Day 3, evening", "12 Frostmoon 1203", "the night of the ball". The date is sent to the model in front of the memory, as `[Day 3, evening] Gorin hid the key…`, in recall, in keyword-mode lorebook entries (or wherever the entry template puts `{{date}}`), in what the memory model is told each character already knows, and in overviews, merges, regrouping and storyline summaries, so the model can keep the timeline straight.
+
+Set a date on one memory in its editor, or when you add a memory. To date many at once, use "Select" in the memory list, tick the memories (across characters, or filter to a storyline and "select all shown"), type or pick a date, and press "Set date"; "Remove" takes the date off. Dates already in use are offered as you type, in story order. A date shows as a small badge before the memory in the list.
+
+Dating a memory doesn't count as editing it, so dated memories can still be merged; a merged memory keeps the date, or "first – last" when its originals had different dates, and each original keeps its own date in case it is restored. When an edited or swiped message is read again, its new memories get the date the old ones had. With "New memories take the latest in-story date" turned on, every new memory is given the latest date before it in the story, so you only need to set a date when time moves on.
+
 ## Narrator cards
 
 If a card is a narrator or storyteller rather than a character, turn it off under Characters ("Save memories for ..."). It then gets no memories of its own, and the side characters it plays get theirs instead: when one of them is mentioned in the recent messages, their memories are recalled in its place, with the full number of memories a main character would get. Keep side character tracking on when you use this. The setting is saved per card, so a narrator card stays a narrator in every chat.
