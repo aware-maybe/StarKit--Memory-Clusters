@@ -178,6 +178,13 @@
                     <div><label>When over</label><input class="text_pole" type="number" min="10" max="2000" data-setting="consolidateThreshold"></div>
                     <div><label>Merge the oldest</label><input class="text_pole" type="number" min="4" max="100" data-setting="consolidateCount"></div>
                 </div>
+                <label>Memories with different dates</label>
+                <select class="text_pole" data-setting="mergeDates">
+                    <option value="gap">No time skipped (recommended)</option>
+                    <option value="same">Same date only</option>
+                </select>
+                <small><b>No time skipped:</b> memories from different dates can be merged only when the story goes straight from one date to the next. A jump such as Day 2 to Day 9, another date in the chat between them, or a change between dated and undated memories keeps them apart. Each merged memory is dated from the memories it combines, such as "Day 1 – Day 2".</small>
+                <small><b>Same date only:</b> only memories with exactly the same date are merged, and undated ones only with each other. Nothing is ever blurred together, but when most memories have different dates, little gets merged and the lorebook keeps growing.</small>
                 <small>Merged entries remember what they came from, so undoing messages still restores the right memories.</small>
             </details>
 

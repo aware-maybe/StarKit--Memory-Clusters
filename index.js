@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '1.8.0';
+const VERSION = '1.9.0';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
@@ -123,12 +123,13 @@ const DEFAULT_CONSOLIDATE_PROMPT = `<memories_of_{{character}}>
 {{memories}}
 </memories_of_{{character}}>
 
-These are memories belonging to {{character}}, oldest first, each with its storyline and importance (1-10). Merge them into at most {{target}} memories.
+These are memories belonging to {{character}}, oldest first, each with its storyline, importance (1-10) and, when it has one, its date in the story. They are split into groups. Merge each group on its own, into at most the number of memories its heading allows. Never combine memories from different groups: they happened at different times.
 
 Keep every distinct fact: names, places, promises, secrets, debts, relationships, who told {{character}} what, and anything {{character}} was told that may be untrue (keep it phrased as "was told"). Drop exact repeats and trivia. Prefer merging memories from the same storyline. Do not add anything that is not in the list. Write in third person, past tense, naming people explicitly. Each merged memory may be up to 60 words. Give each merged memory the highest importance of the memories it combines, and its storyline.
 
 Reply with JSON only, in this shape:
-{"memories":[{"memory":"<merged memory>","importance":5,"thread":"<storyline>","keys":["<3-6 search words>"]}]}`;
+{"memories":[{"from":[1,2,3],"memory":"<merged memory>","importance":5,"thread":"<storyline>","keys":["<3-6 search words>"]}]}
+"from" lists the numbers of the memories that merged memory combines, all from the same group.`;
 
 const DEFAULT_DIGEST_PROMPT = `<previous_overview>
 {{previous}}
@@ -234,6 +235,17 @@ Reply with JSON only, in this shape:
 {"memories":[{"character":"<exact name>","how":"experienced|witnessed|told","source":"<who told them, or empty>","memory":"<the memory>","keys":["<2-4 short keywords: names, places, objects>"]}]}
 If nobody learned anything new, reply {"memories":[]}`;
 
+const LEGACY_CONSOLIDATE_PROMPT_V2 = `<memories_of_{{character}}>
+{{memories}}
+</memories_of_{{character}}>
+
+These are memories belonging to {{character}}, oldest first, each with its storyline and importance (1-10). Merge them into at most {{target}} memories.
+
+Keep every distinct fact: names, places, promises, secrets, debts, relationships, who told {{character}} what, and anything {{character}} was told that may be untrue (keep it phrased as "was told"). Drop exact repeats and trivia. Prefer merging memories from the same storyline. Do not add anything that is not in the list. Write in third person, past tense, naming people explicitly. Each merged memory may be up to 60 words. Give each merged memory the highest importance of the memories it combines, and its storyline.
+
+Reply with JSON only, in this shape:
+{"memories":[{"memory":"<merged memory>","importance":5,"thread":"<storyline>","keys":["<3-6 search words>"]}]}`;
+
 const LEGACY_CONSOLIDATE_PROMPT_V1 = `<memories_of_{{character}}>
 {{memories}}
 </memories_of_{{character}}>
@@ -286,6 +298,7 @@ const defaultSettings = Object.freeze({
     consolidate: true,
     consolidateThreshold: 60,
     consolidateCount: 20,
+    mergeDates: 'gap',          // 'gap': no merging across a gap in dates; 'same': only memories with the same date
 
     // Vectorization
     vecSource: Vec.VEC_SOURCE.ST_LOCAL,
@@ -363,7 +376,7 @@ function getSettings() {
     }
     // Settings saved with an older default prompt move to the new default.
     if (s.extractPrompt === LEGACY_EXTRACT_PROMPT_V1) s.extractPrompt = DEFAULT_EXTRACT_PROMPT;
-    if (s.consolidatePrompt === LEGACY_CONSOLIDATE_PROMPT_V1) s.consolidatePrompt = DEFAULT_CONSOLIDATE_PROMPT;
+    if (s.consolidatePrompt === LEGACY_CONSOLIDATE_PROMPT_V1 || s.consolidatePrompt === LEGACY_CONSOLIDATE_PROMPT_V2) s.consolidatePrompt = DEFAULT_CONSOLIDATE_PROMPT;
     if (s.injectTemplate === LEGACY_INJECT_TEMPLATE_V1) s.injectTemplate = DEFAULT_INJECT_TEMPLATE;
     if (s.regroupPrompt === LEGACY_REGROUP_PROMPT_V1) s.regroupPrompt = DEFAULT_REGROUP_PROMPT;
     if (!Array.isArray(s.excludedCards)) s.excludedCards = [];
@@ -1002,6 +1015,7 @@ function parseMemories(raw) {
             importance: m.importance,
             thread: typeof m.thread === 'string' ? m.thread : '',
             entities: m.entities,
+            from: Array.isArray(m.from) ? m.from : [],
         }));
 }
 
@@ -1243,57 +1257,145 @@ async function maybeConsolidate(bookName, charKey) {
     const mine = ourEntries(data).filter(e => e.memClusters.charKey === charKey).sort(byStoryOrder);
     if (mine.length <= Number(s.consolidateThreshold)) return;
 
-    // Hand-edited entries are left as they are.
-    const pool = mine.filter(e => !e.memClusters.edited && entryMemory(e) === e.memClusters.memory).slice(0, Number(s.consolidateCount));
+    const groups = mergeGroups(data, mine, s);
+    const pool = groups.flat();
     if (pool.length < 4) return;
     const meta0 = pool[0].memClusters;
-    const target = Math.max(2, Math.ceil(pool.length / 3));
+    const targets = groups.map(g => Math.max(1, Math.ceil(g.length / 3)));
+    const target = targets.reduce((a, b) => a + b, 0);
+    const line = (e, n) => `${n}. ${e.memClusters.memory} (${e.memClusters.date ? `when: ${e.memClusters.date}; ` : ''}storyline: ${e.memClusters.thread || 'none'}; importance: ${e.memClusters.importance || 5})`;
+    let n = 0;
     const prompt = fill(s.consolidatePrompt || DEFAULT_CONSOLIDATE_PROMPT, {
         character: meta0.character,
         char: meta0.character,
         target,
-        memories: pool.map((e, i) => `${i + 1}. ${e.memClusters.memory} (${e.memClusters.date ? `when: ${e.memClusters.date}; ` : ''}storyline: ${e.memClusters.thread || 'none'}; importance: ${e.memClusters.importance || 5})`).join('\n'),
+        memories: groups.length === 1 && !/"from"/.test(s.consolidatePrompt || DEFAULT_CONSOLIDATE_PROMPT)
+            ? pool.map(e => line(e, ++n)).join('\n')
+            : groups.map((g, gi) => `Group ${gi + 1} (merge into at most ${targets[gi]}):\n${g.map(e => line(e, ++n)).join('\n')}`).join('\n\n'),
     });
     setStatus(`Consolidating ${meta0.character}'s memories…`);
     const raw = await callLLM(s.systemPrompt || DEFAULT_SYSTEM_PROMPT, prompt);
-    const merged = raw ? parseMemories(raw) : null;
-    if (!merged?.length) { log('Consolidation skipped: no usable reply'); return; }
+    const reply = raw ? parseMemories(raw) : null;
+    if (!reply?.length) { log('Consolidation skipped: no usable reply'); return; }
+
+    // Which originals each merged memory combines, so each gets its own date and place.
+    const groupOf = new Map();
+    groups.forEach((g, gi) => g.forEach(e => groupOf.set(pool.indexOf(e) + 1, gi)));
+    const withFrom = reply.some(m => m.from.length);
+    const plan = [];   // { m, originals }
+    if (withFrom) {
+        const used = new Array(groups.length).fill(0);
+        for (const m of reply) {
+            const nums = [...new Set(m.from.map(Number).filter(x => groupOf.has(x)))];
+            if (!nums.length) continue;
+            const gi = groupOf.get(nums[0]);
+            if (nums.some(x => groupOf.get(x) !== gi)) { log('Consolidation: a merged memory mixed groups; left out'); continue; }
+            if (used[gi] >= targets[gi]) continue;
+            used[gi]++;
+            plan.push({ m, originals: nums.sort((a, b) => a - b).map(x => pool[x - 1]) });
+        }
+    } else if (groups.length === 1) {
+        // A prompt without "from": the group is merged as one block, as before.
+        for (const m of reply.slice(0, target)) plan.push({ m, originals: pool });
+    } else {
+        log('Consolidation skipped: the reply does not say which memories each merged one combines');
+        return;
+    }
+    if (!plan.length) { log('Consolidation skipped: no usable merged memories'); return; }
 
     // Flattened originals, so a rollback can restore exactly what survives.
     // Deduplicated: every merged entry carries the whole list, so pooling several
     // merged entries again would otherwise multiply it with each merge.
-    const sources = dedupeSources(pool.flatMap(e => e.memClusters.sources?.length
+    const flat = (list) => dedupeSources(list.flatMap(e => e.memClusters.sources?.length
         ? e.memClusters.sources
         : [{ sid: e.memClusters.id, batchId: e.memClusters.batchId, memory: e.memClusters.memory, keys: e.memClusters.keys, how: e.memClusters.how, source: e.memClusters.source, created: e.memClusters.created, importance: e.memClusters.importance, thread: e.memClusters.thread, entities: e.memClusters.entities, seq: e.memClusters.seq, anchor: e.memClusters.anchor, frac: e.memClusters.frac, pos: storyKey(e), date: e.memClusters.date }]));
-    const newest = sources.reduce((a, b) => (b.created > a.created ? b : a), sources[0]);
     const c = { key: charKey, name: meta0.character, kind: meta0.kind, filter: pool[0].characterFilter?.names?.[0] || charKey.replace(/^card:/, '') };
+    const gone = new Set(plan.flatMap(p => p.originals));
 
     await Lore.mutateBook(bookName, async (bookData) => {
-        for (const e of pool) {
+        for (const e of gone) {
             if (Lore.isOurs(bookData.entries[e.uid], e.memClusters.id)) delete bookData.entries[e.uid];
         }
-        const maxImportance = Math.max(...pool.map(e => e.memClusters.importance || 5));
-        const threadCounts = new Map();
-        for (const e of pool) if (e.memClusters.thread) threadCounts.set(e.memClusters.thread, (threadCounts.get(e.memClusters.thread) || 0) + 1);
-        const commonThread = [...threadCounts].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
-        const mergedDate = dateSpan(pool.map(e => e.memClusters.date));
-        const entities = [];
-        const seenEnt = new Set();
-        for (const e of pool) for (const ent of e.memClusters.entities || []) {
-            if (!seenEnt.has(norm(ent.name))) { seenEnt.add(norm(ent.name)); entities.push(ent); }
-        }
-        for (const m of merged.slice(0, target)) {
+        for (const { m, originals } of plan) {
+            const sources = flat(originals);
+            const newest = sources.reduce((a, b) => (b.created > a.created ? b : a), sources[0]);
+            const maxImportance = Math.max(...originals.map(e => e.memClusters.importance || 5));
+            const threadCounts = new Map();
+            for (const e of originals) if (e.memClusters.thread) threadCounts.set(e.memClusters.thread, (threadCounts.get(e.memClusters.thread) || 0) + 1);
+            const commonThread = [...threadCounts].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+            const entities = [];
+            const seenEnt = new Set();
+            for (const e of originals) for (const ent of e.memClusters.entities || []) {
+                if (!seenEnt.has(norm(ent.name))) { seenEnt.add(norm(ent.name)); entities.push(ent); }
+            }
             await Lore.addEntry(bookData, entryFields(c, {
                 ...m,
                 how: 'experienced',
                 importance: m.importance ?? maxImportance,
                 thread: m.thread || commonThread,
                 entities,
-                date: mergedDate,
+                date: dateSpan(originals.map(e => e.memClusters.date)),
             }, newest.batchId, { sources, consolidated: true }));
         }
     });
-    notify('info', `Merged ${pool.length} of ${meta0.character}'s oldest memories into ${Math.min(merged.length, target)}.`);
+    notify('info', `Merged ${gone.size} of ${meta0.character}'s oldest memories into ${plan.length}.`);
+}
+
+/** Start and end of a date or a date range ("Day 1 – Day 3"). */
+function dateEnds(d) {
+    const parts = String(d || '').split(' – ');
+    return [parts[0].trim().toLowerCase(), parts[parts.length - 1].trim().toLowerCase()];
+}
+
+/** True when two dates written the same way skip a step: "Day 2" → "Day 9". */
+function numbersSkip(a, b) {
+    // The leading count on its own: "Day 1, morning" → "Day 3, evening" skips Day 2.
+    const la = a.match(/^(\D*?)(\d+)/), lb = b.match(/^(\D*?)(\d+)/);
+    if (la && lb && la[1] === lb[1] && Math.abs(Number(la[2]) - Number(lb[2])) > 1) return true;
+    if (a.replace(/\d+/g, '#') !== b.replace(/\d+/g, '#')) return false;
+    const x = (a.match(/\d+/g) || []).map(Number);
+    const y = (b.match(/\d+/g) || []).map(Number);
+    const diff = x.map((v, i) => Math.abs(v - y[i])).filter(d => d > 0);
+    return diff.length > 1 || diff.some(d => d > 1);
+}
+
+/**
+ * The runs of a character's oldest memories that may be merged together, in story
+ * order. Memories you edited split runs. With mergeDates 'same', only memories with
+ * the same date (or both undated) share a run; with 'gap', different dates may share
+ * one only when the story goes straight from one to the next.
+ */
+function mergeGroups(data, mine, s = getSettings()) {
+    const mode = s.mergeDates === 'same' ? 'same' : 'gap';
+    const limit = Math.max(4, Number(s.consolidateCount) || 20);
+    const starts = batchStarts();
+    // Every dated memory in the chat, in story order, to see dates the character missed.
+    const timeline = ourEntries(data).filter(e => e.memClusters.date).map(e => ({ k: storyKey(e, starts), d: dateEnds(e.memClusters.date) }));
+    const split = (a, b) => {
+        const da = a.memClusters.date || '', db = b.memClusters.date || '';
+        if (da.trim().toLowerCase() === db.trim().toLowerCase()) return false;
+        if (mode === 'same' || !da || !db) return true;
+        const [, endA] = dateEnds(da);
+        const [startB] = dateEnds(db);
+        if (endA === startB) return false;
+        if (numbersSkip(endA, startB)) return true;
+        const ka = storyKey(a, starts), kb = storyKey(b, starts);
+        return timeline.some(t => t.k > ka && t.k < kb && t.d[0] !== endA && t.d[1] !== startB);
+    };
+    const groups = [];
+    let run = [];
+    let count = 0;
+    const close = () => { if (run.length >= 2) { groups.push(run); count += run.length; } run = []; };
+    for (const e of mine) {
+        if (count >= limit) break;
+        const mergeable = !e.memClusters.edited && entryMemory(e) === e.memClusters.memory;
+        if (!mergeable) { close(); continue; }
+        if (run.length && split(run[run.length - 1], e)) close();
+        run.push(e);
+        if (count + run.length >= limit) close();
+    }
+    close();
+    return groups;
 }
 
 // ─── Overview per character ──────────────────────────────────────────
@@ -1495,9 +1597,12 @@ async function removeBatchEntries(bookName, batchIds) {
                 if (p.anchor !== POS && batchIds.has(p.anchor)) setPlace(m, { anchor: POS, frac: p.key }, starts);
                 continue;
             }
-            if (m.date && batchIds.has(m.batchId)) {
-                if (!lostDates.has(m.batchId)) lostDates.set(m.batchId, new Map());
-                lostDates.get(m.batchId).set(m.date, (lostDates.get(m.batchId).get(m.date) || 0) + 1);
+            // A merged entry's undone originals each carry their own date, not the merged range.
+            const lost = m.sources?.length ? m.sources.filter(src => batchIds.has(src.batchId)) : [m];
+            for (const x of lost) {
+                if (!x.date || !batchIds.has(x.batchId)) continue;
+                if (!lostDates.has(x.batchId)) lostDates.set(x.batchId, new Map());
+                lostDates.get(x.batchId).set(x.date, (lostDates.get(x.batchId).get(x.date) || 0) + 1);
             }
             delete data.entries[e.uid];
             removedKeys.add(m.charKey);
