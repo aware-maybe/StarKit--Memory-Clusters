@@ -101,6 +101,7 @@
 }
 
 .memory-clusters-settings .mc-del,
+.memory-clusters-settings .mc-edit,
 .memory-clusters-settings .mc-link,
 .memory-clusters-settings .mc-reset-prompt {
     cursor: pointer;
@@ -108,6 +109,7 @@
 }
 
 .memory-clusters-settings .mc-del:hover,
+.memory-clusters-settings .mc-edit:hover,
 .memory-clusters-settings .mc-link:hover,
 .memory-clusters-settings .mc-reset-prompt:hover {
     opacity: 1;
@@ -151,3 +153,23 @@ pre.mc-preview {
     border-left: 3px solid var(--SmartThemeQuoteColor, #888);
     text-align: left;
 }
+
+.memory-clusters-settings .mc-edited { opacity: 0.6; font-size: 0.85em; }
+
+.memory-clusters-settings .mc-edit-form {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 6px 0;
+    padding: 8px;
+    border: 1px solid var(--SmartThemeBorderColor, #555);
+    border-radius: 6px;
+    background: var(--black30a, rgba(0, 0, 0, 0.3));
+}
+
+.memory-clusters-settings .mc-edit-form label { display: flex; flex-direction: column; gap: 2px; }
+.memory-clusters-settings .mc-edit-form textarea { resize: vertical; min-height: 4em; }
+.memory-clusters-settings .mc-edit-row { display: flex; gap: 8px; }
+.memory-clusters-settings .mc-edit-row label:first-child { flex: 0 0 6em; }
+.memory-clusters-settings .mc-edit-row label:last-child { flex: 1; }
+.memory-clusters-settings .mc-edit-buttons { display: flex; gap: 6px; justify-content: flex-end; }

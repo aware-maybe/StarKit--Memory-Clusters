@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
@@ -1022,7 +1022,7 @@ async function maybeConsolidate(bookName, charKey) {
     if (mine.length <= Number(s.consolidateThreshold)) return;
 
     // Hand-edited entries are left as they are.
-    const pool = mine.filter(e => entryMemory(e) === e.memClusters.memory).slice(0, Number(s.consolidateCount));
+    const pool = mine.filter(e => !e.memClusters.edited && entryMemory(e) === e.memClusters.memory).slice(0, Number(s.consolidateCount));
     if (pool.length < 4) return;
     const meta0 = pool[0].memClusters;
     const target = Math.max(2, Math.ceil(pool.length / 3));
@@ -1202,7 +1202,8 @@ async function removeBatchEntries(bookName, batchIds) {
         for (const e of ourEntries(data)) {
             const m = e.memClusters;
             const hit = batchIds.has(m.batchId) || (m.sources || []).some(src => batchIds.has(src.batchId));
-            if (!hit) continue;
+            // Memories you edited by hand are yours: rollbacks leave them alone.
+            if (!hit || m.edited) continue;
             delete data.entries[e.uid];
             removedKeys.add(m.charKey);
             const c = { key: m.charKey, name: m.character, kind: m.kind, filter: e.characterFilter?.names?.[0] };
@@ -1214,7 +1215,7 @@ async function removeBatchEntries(bookName, batchIds) {
         }
         // Overviews of affected characters may mention undone facts: drop them; they are rewritten later.
         const affected = new Set([...toRestore.values()].map(x => x.c.key));
-        for (const e of digestEntries(data)) if (affected.has(e.memClusters.charKey) || removedKeys.has(e.memClusters.charKey)) delete data.entries[e.uid];
+        for (const e of digestEntries(data)) if (!e.memClusters.edited && (affected.has(e.memClusters.charKey) || removedKeys.has(e.memClusters.charKey))) delete data.entries[e.uid];
         // 2. Restore each surviving original once, unless an identical memory is still there.
         const present = new Set(ourEntries(data).map(e => `${e.memClusters.charKey}|${norm(e.memClusters.memory)}`));
         const ordered = [...toRestore.values()].sort((a, b) => (a.src.created || 0) - (b.src.created || 0));
@@ -1617,7 +1618,7 @@ async function deleteMemory(uid) {
         const html = `<h3>Delete this memory?</h3>
             <p><b>${escapeHtml(m.character)}</b>${m.digest ? ' (overview)' : ''}:</p>
             <blockquote class="mc-quote">${escapeHtml(text)}</blockquote>
-            <p class="mc-warning"><i class="fa-solid fa-triangle-exclamation"></i> This can't be undone. ${escapeHtml(m.character)} will no longer remember this${m.digest ? '' : `, and ${escapeHtml(m.character)}'s overview will be rewritten at the next update so it doesn't keep the fact either`}. If the messages it came from are read again (after an edit or a rebuild), it may come back.</p>`;
+            <p class="mc-warning"><i class="fa-solid fa-triangle-exclamation"></i> This can't be undone. ${escapeHtml(m.character)} will no longer remember this${m.digest ? '' : `, and ${escapeHtml(m.character)}'s overview (unless you edited it) will be rewritten at the next update so it doesn't keep the fact either`}. If the messages it came from are read again (after an edit or a rebuild), it may come back.</p>`;
         const ok = await ctx.callGenericPopup(html, ctx.POPUP_TYPE.CONFIRM, '', { okButton: 'Delete', cancelButton: 'Keep' });
         if (!ok) return;
     }
@@ -1626,10 +1627,131 @@ async function deleteMemory(uid) {
         if (!d.entries[uid]?.memClusters) return;
         delete d.entries[uid];
         if (!m.digest) {
-            for (const e of digestEntries(d)) if (e.memClusters.charKey === m.charKey) delete d.entries[e.uid];
+            for (const e of digestEntries(d)) if (e.memClusters.charKey === m.charKey && !e.memClusters.edited) delete d.entries[e.uid];
         }
     });
     toastr.success(`Deleted ${m.digest ? 'the overview' : 'a memory'} of ${m.character}: "${text.length > 80 ? text.slice(0, 80) + '…' : text}"`, TITLE, { timeOut: 4000 });
+    updateUI();
+}
+
+// ─── Editing ─────────────────────────────────────────────────────────
+
+/** uid of the memory whose edit form is open; the browser is not redrawn while one is. */
+let editingUid = null;
+
+function editFormHtml(e) {
+    const m = e.memClusters;
+    if (m.digest) {
+        return `<div class="mc-edit-form" data-uid="${e.uid}">
+            <label><small>Overview of ${escapeHtml(m.character)}</small>
+            <textarea class="text_pole mc-edit-text" rows="6">${escapeHtml(digestText(e))}</textarea></label>
+            <div class="mc-edit-buttons">
+                <div class="menu_button mc-edit-save"><i class="fa-solid fa-check"></i> Save</div>
+                <div class="menu_button mc-edit-cancel"><i class="fa-solid fa-xmark"></i> Cancel</div>
+            </div></div>`;
+    }
+    return `<div class="mc-edit-form" data-uid="${e.uid}">
+        <label><small>What ${escapeHtml(m.character)} remembers</small>
+        <textarea class="text_pole mc-edit-text" rows="3">${escapeHtml(entryMemory(e))}</textarea></label>
+        <div class="mc-edit-row">
+            <label title="1 is trivial, 10 is life-changing. 8 and up shows a star; at or above the always-recall level it is recalled every time.">
+                <small>Importance</small>
+                <input type="number" class="text_pole mc-edit-importance" min="1" max="10" step="1" value="${clampImportance(m.importance)}">
+            </label>
+            <label title="The storyline this memory belongs to. Smart recall favours memories from storylines that are active right now.">
+                <small>Storyline</small>
+                <input type="text" class="text_pole mc-edit-thread" maxlength="60" value="${escapeHtml(m.thread || '')}">
+            </label>
+        </div>
+        <label title="Comma-separated. Used by keyword mode and shown to the memory model; leave empty to pick names from the text.">
+            <small>Keywords</small>
+            <input type="text" class="text_pole mc-edit-keys" value="${escapeHtml((m.keys || []).join(', '))}">
+        </label>
+        <div class="mc-edit-buttons">
+            <div class="menu_button mc-edit-save"><i class="fa-solid fa-check"></i> Save</div>
+            <div class="menu_button mc-edit-cancel"><i class="fa-solid fa-xmark"></i> Cancel</div>
+        </div></div>`;
+}
+
+async function openEditor(uid, anchor) {
+    const store = getStore();
+    if (!store?.bookName || !Lore.bookExists(store.bookName)) return;
+    if (editingUid !== null) closeEditor();
+    const data = await Lore.loadBook(store.bookName);
+    const e = data.entries[uid];
+    if (!e?.memClusters) return;
+    editingUid = uid;
+    const host = $(anchor).closest('li, .mc-digest');
+    host.addClass('mc-editing').hide().after(editFormHtml(e));
+    const form = host.next('.mc-edit-form')[0];
+    // Listen on the form itself: SillyTavern closes the whole drawer on Escape further up.
+    form.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeEditor(); updateUI(); }
+        else if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); ev.stopPropagation(); saveEdit(form); }
+    });
+    $(form).find('.mc-edit-text').trigger('focus');
+    form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+function closeEditor() {
+    $('#mc_browser .mc-edit-form').remove();
+    $('#mc_browser .mc-editing').removeClass('mc-editing').show();
+    editingUid = null;
+}
+
+async function saveEdit(form) {
+    const store = getStore();
+    const uid = Number(form.dataset.uid);
+    const f = $(form);
+    const text = String(f.find('.mc-edit-text').val() || '').trim();
+    if (!store?.bookName || !Lore.bookExists(store.bookName)) { closeEditor(); return; }
+    if (!text) {
+        toastr.info('A memory can\'t be empty. Use the bin icon to delete it instead.', TITLE);
+        return;
+    }
+    let result = null;
+    await Lore.mutateBook(store.bookName, (d) => {
+        const e = d.entries[uid];
+        if (!e?.memClusters) return;
+        const m = e.memClusters;
+        if (m.digest) {
+            if (text === digestText(e)) { result = { unchanged: true, m }; return; }
+            m.text = text;
+            m.edited = true;
+            m.editedAt = Date.now();
+            e.content = renderDigest(m.character, text);
+            result = { m };
+            return;
+        }
+        const importance = clampImportance(f.find('.mc-edit-importance').val());
+        const thread = String(f.find('.mc-edit-thread').val() || '').trim().slice(0, 60);
+        const rawKeys = String(f.find('.mc-edit-keys').val() || '').split(',');
+        const keys = entryKeys({ name: m.character }, rawKeys, text);
+        const textChanged = text !== entryMemory(e);
+        const same = !textChanged && importance === clampImportance(m.importance) && thread === (m.thread || '') && keys.join('\n') === (m.keys || []).join('\n');
+        if (same) { result = { unchanged: true, m }; return; }
+        m.memory = text;
+        m.importance = importance;
+        m.thread = thread;
+        m.keys = keys;
+        m.edited = true;
+        m.editedAt = Date.now();
+        e.content = renderContent(m.character, text);
+        e.comment = `🧠 ${m.character}: ${text.length > TUNING.commentPreview ? text.slice(0, TUNING.commentPreview) + '…' : text}`;
+        if (m.kind === KIND.CARD) { e.key = keys; e.keysecondary = []; }
+        else { e.key = [m.character]; e.keysecondary = keys; }
+        // The overview may repeat the old wording: drop it so it is rewritten from the edited memories.
+        if (textChanged) {
+            for (const dg of digestEntries(d)) if (dg.memClusters.charKey === m.charKey && !dg.memClusters.edited) delete d.entries[dg.uid];
+        }
+        result = { m, textChanged };
+    });
+    closeEditor();
+    if (!result) { toastr.warning('That memory no longer exists.', TITLE); updateUI(); return; }
+    if (result.unchanged) { updateUI(); return; }
+    const m = result.m;
+    toastr.success(`Saved your edit to ${m.digest ? 'the overview' : 'a memory'} of ${m.character}.`, TITLE, { timeOut: 3000 });
+    if (!m.digest && result.textChanged) await indexCharacters(store.bookName, [m.charKey]);
     updateUI();
 }
 
@@ -1736,6 +1858,11 @@ async function renderStatus() {
     const browser = $('#mc_browser');
     if (!status.length) return;
     renderCardToggles();
+    // Don't redraw the list under an open edit form; it is redrawn when the form closes.
+    if (editingUid !== null && browser.find('.mc-edit-form').length) {
+        if (hasChat()) return;
+        editingUid = null;
+    }
     if (!hasChat()) {
         status.text('Open a chat to see its memories.');
         browser.empty();
@@ -1777,14 +1904,15 @@ async function renderStatus() {
         return `
         <details class="mc-char" data-key="${escapeHtml(g.key)}" ${openKeys.has(g.key) ? 'open' : ''}>
             <summary><b>${escapeHtml(g.name)}</b> <small>${g.kind === KIND.CARD ? 'card' : g.kind === KIND.USER ? 'you' : 'side character'} · ${g.list.length}</small></summary>
-            ${dg ? `<div class="mc-digest"><i class="fa-solid fa-book-open" title="Overview"></i> <span>${escapeHtml(digestText(dg))}</span> <i class="fa-solid fa-trash-can mc-del" data-uid="${dg.uid}" title="Delete this overview (it will be rewritten)"></i></div>` : ''}
+            ${dg ? `<div class="mc-digest"><i class="fa-solid fa-book-open" title="Overview"></i> <span>${escapeHtml(digestText(dg))}${dg.memClusters.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you"></i>' : ''}</span> <i class="fa-solid fa-pen mc-edit" data-uid="${dg.uid}" title="Edit this overview"></i> <i class="fa-solid fa-trash-can mc-del" data-uid="${dg.uid}" title="Delete this overview (it will be rewritten)"></i></div>` : ''}
             <ul>${g.list.sort(byStoryOrder).map(e => {
                 const m = e.memClusters;
                 const info = `${m.how}${m.source ? ` by ${m.source}` : ''} · importance ${m.importance || 5}${m.thread ? ` · ${m.thread}` : ''}`;
                 return `
                 <li>
                     <i class="fa-solid ${howIcon[m.how] || 'fa-circle'}" title="${escapeHtml(info)}"></i>
-                    <span title="${escapeHtml(info)}">${escapeHtml(entryMemory(e))}${m.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}${(m.importance || 0) >= 8 ? ' <i class="fa-solid fa-star mc-important" title="important"></i>' : ''}</span>
+                    <span title="${escapeHtml(info)}">${escapeHtml(entryMemory(e))}${m.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}${(m.importance || 0) >= 8 ? ' <i class="fa-solid fa-star mc-important" title="important"></i>' : ''}${m.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you: kept if its messages are rolled back, never merged"></i>' : ''}</span>
+                    <i class="fa-solid fa-pen mc-edit" data-uid="${e.uid}" title="Edit this memory"></i>
                     <i class="fa-solid fa-trash-can mc-del" data-uid="${e.uid}" title="Delete this memory"></i>
                 </li>`;
             }).join('')}
@@ -1858,6 +1986,23 @@ function bindUI() {
         ev.stopPropagation();
         deleteMemory(Number(this.dataset.uid));
     });
+    $(document).on('click', '#mc_browser .mc-edit', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openEditor(Number(this.dataset.uid), this);
+    });
+    $(document).on('click', '#mc_browser .mc-edit-save', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        saveEdit($(this).closest('.mc-edit-form')[0]);
+    });
+    $(document).on('click', '#mc_browser .mc-edit-cancel', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeEditor();
+        updateUI();
+    });
+
     $(document).on('change', '#mc_card_toggles .mc-card-toggle', function () {
         const s = getSettings();
         const f = this.dataset.filter;
