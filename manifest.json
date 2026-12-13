@@ -7,7 +7,7 @@
     "css": "style.css",
     "generate_interceptor": "memoryClustersGenerateInterceptor",
     "author": "aware-maybe",
-    "version": "1.9.0",
+    "version": "1.10.0",
     "homePage": "https://github.com/aware-maybe/StarKit--Memory-Clusters",
     "auto_update": true
 }

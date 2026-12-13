@@ -267,3 +267,15 @@ pre.mc-preview {
 .memory-clusters-settings .mc-browser ul.mc-flat li.ui-sortable-placeholder { visibility: visible !important; border: 1px dashed var(--SmartThemeBorderColor, #555); height: 1.6em; }
 .memory-clusters-settings .mc-thread-about { margin: 2px 0 4px; opacity: 0.85; font-style: italic; }
 .memory-clusters-settings .mc-thread-form { margin: 6px 0; }
+.memory-clusters-settings .mc-date-pick { display: flex; flex-wrap: wrap; gap: 4px; flex: 1 1 12em; min-width: 0; }
+.memory-clusters-settings .mc-date-pick select,
+.memory-clusters-settings .mc-date-pick input { flex: 1 1 10em; min-width: 0; margin: 0; }
+.memory-clusters-settings .mc-dates { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
+.memory-clusters-settings .mc-date-row { display: flex; align-items: center; gap: 8px; padding: 3px 4px; border-radius: 4px; }
+.memory-clusters-settings .mc-date-row:hover { background: rgba(128, 128, 128, 0.12); }
+.memory-clusters-settings .mc-date-row .mc-date-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.memory-clusters-settings .mc-date-row > i { cursor: pointer; opacity: 0.7; padding: 2px; }
+.memory-clusters-settings .mc-date-row > i:hover { opacity: 1; }
+.memory-clusters-settings .mc-date-row .mc-move i { cursor: pointer; }
+.memory-clusters-settings .mc-date-row .mc-move i.mc-off { opacity: 0.2; cursor: default; }
+.memory-clusters-settings .mc-list li.mc-date-head { list-style: none; margin: 6px 0 2px; padding: 0; opacity: 0.85; border-bottom: 1px solid rgba(128, 128, 128, 0.3); }

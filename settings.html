@@ -31,7 +31,12 @@
                         <option value="character">By character</option>
                         <option value="flat">All characters</option>
                     </select>
+                    <select class="text_pole mc-thread-filter" data-setting="browserSort" title="List memories in story order, or grouped by in-story date">
+                        <option value="story">Story order</option>
+                        <option value="date">By date</option>
+                    </select>
                     <select id="mc_thread_filter" class="text_pole mc-thread-filter" title="Show only the memories of one storyline"></select>
+                    <select id="mc_date_filter" class="text_pole mc-thread-filter" title="Show only the memories of one in-story date"></select>
                 </div>
                 <div id="mc_assign_bar" class="mc-assign-bar" style="display:none">
                     <div><b id="mc_selected_count">0</b> selected · <span class="mc-link" id="mc_select_all">select all shown</span> · <span class="mc-link" id="mc_select_none">none</span></div>
@@ -47,14 +52,16 @@
                         <div id="mc_assign_clear" class="menu_button" title="Take the selected memories out of their storyline"><i class="fa-solid fa-tag"></i><i class="fa-solid fa-xmark"></i> Remove</div>
                     </div>
                     <div class="mc-assign-row">
-                        <input id="mc_date_value" class="text_pole" type="text" list="mc_date_names" maxlength="60" placeholder="In-story date (e.g. Day 3, evening)">
-                        <datalist id="mc_date_names"></datalist>
+                        <div class="mc-date-pick">
+                            <select id="mc_date_pick" class="text_pole mc-date-sel" title="A date already in use, or New date… to type one"><option value="">Choose a date…</option><option value="__new">New date…</option></select>
+                            <input id="mc_date_value" class="text_pole mc-date-new" type="text" maxlength="60" placeholder="e.g. Day 3, evening" style="display:none">
+                        </div>
                         <div id="mc_date_go" class="menu_button" title="Give the selected memories this in-story date"><i class="fa-regular fa-calendar"></i> Set date</div>
                         <div id="mc_date_clear" class="menu_button" title="Take the in-story date off the selected memories"><i class="fa-regular fa-calendar-xmark"></i> Remove</div>
                     </div>
                     <small>Storylines you set here (or in the editor) are kept when you regroup with AI. In-story dates are sent to the model in front of each memory.</small>
                 </div>
-                <small>Memories are listed in story order. Use the arrows or drag the grip to move one; <i class="fa-solid fa-pen"></i> edits, <i class="fa-solid fa-trash-can"></i> deletes.</small>
+                <small>Memories are listed in story order, or under their in-story dates with "By date". In story order, use the arrows or drag the grip to move one; <i class="fa-solid fa-pen"></i> edits, <i class="fa-solid fa-trash-can"></i> deletes.</small>
                 <div id="mc_browser" class="mc-browser"></div>
                 <label class="checkbox_label" title="Off: only memories you date get a date (and re-read messages keep theirs). On: every new memory is given the latest in-story date before it, so you only change the date when time moves on in the story.">
                     <input type="checkbox" data-setting="dateCarryForward"> <span>New memories take the latest in-story date</span>
@@ -82,6 +89,16 @@
             </details>
 
             <!-- ─── Update frequency ─── -->
+            <details class="mc-section">
+                <summary>In-story dates</summary>
+                <small>Every date in use, with how many memories have it. <i class="fa-solid fa-pen"></i> changes the date on all of them at once (typing a date already in use combines the two), <i class="fa-solid fa-filter"></i> shows only those memories, and <i class="fa-regular fa-calendar-xmark"></i> takes the date off them. The arrows set the order used by "By date" and the date dropdowns.</small>
+                <div class="mc-buttons">
+                    <button id="mc_dates_story" class="menu_button" disabled title="Order dates by where they first come up in the story"><i class="fa-solid fa-book-open"></i> Story order</button>
+                    <button id="mc_dates_number" class="menu_button" disabled title="Order dates by their numbers: Day 2 before Day 10"><i class="fa-solid fa-arrow-down-1-9"></i> Sort by number</button>
+                </div>
+                <div id="mc_dates" class="mc-dates"></div>
+            </details>
+
             <details class="mc-section">
                 <summary>Update frequency</summary>
                 <label>Update every <b>N</b> replies</label>

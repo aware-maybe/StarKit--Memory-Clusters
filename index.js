@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '1.9.0';
+const VERSION = '1.10.0';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
@@ -340,7 +340,8 @@ const defaultSettings = Object.freeze({
     browserView: 'character',   // 'character' (grouped) or 'flat' (everyone, in story order)
 
     // In-story dates
-    dateCarryForward: false,    // new memories take the latest in-story date before them
+    dateCarryForward: false,
+    browserSort: 'story',       // 'story' or 'date': how the memory list is ordered    // new memories take the latest in-story date before them
 
     // Storylines
     offerRegroup: true,         // after a whole-chat read, offer to regroup by storyline
@@ -2083,7 +2084,7 @@ function memoryFieldsHtml(v, who) {
         <div class="mc-edit-row mc-edit-row-even">
             <label title="When this happened in the story, in any form: &quot;Day 3, evening&quot;, &quot;12 Frostmoon 1203&quot;, &quot;the night of the ball&quot;. Sent to the model in front of the memory. Leave empty for none.">
                 <small>In-story date</small>
-                <input type="text" class="text_pole mc-edit-date" maxlength="60" list="mc_date_names" value="${escapeHtml(v.date || '')}" placeholder="e.g. Day 3, evening">
+                ${datePickHtml(v.date || '', 'mc-edit-date-sel', 'mc-edit-date')}
             </label>
             <label title="Comma-separated. Used by keyword mode and shown to the memory model; leave empty to pick names from the text.">
                 <small>Keywords</small>
@@ -2200,7 +2201,7 @@ function readMemoryForm(f, fallbackName) {
         source: String(f.find('.mc-edit-source').val() || '').trim().slice(0, 60),
         importance: clampImportance(f.find('.mc-edit-importance').val()),
         thread: String(f.find('.mc-edit-thread').val() || '').trim().slice(0, 60),
-        date: cleanDate(f.find('.mc-edit-date').val()),
+        date: readDatePick(f.find('.mc-date-pick').first()),
         keys: entryKeys({ name: fallbackName }, String(f.find('.mc-edit-keys').val() || '').split(','), text),
     };
 }
@@ -2809,15 +2810,198 @@ async function assignDate(uids, date) {
     return n;
 }
 
-/** Dates in use, in story order, for the date pickers. */
-function refreshDateList(entries) {
+// ─── In-story dates: order, pickers, renaming ────────────────────────
+
+const NEW_DATE = '__new';
+const NO_DATE = '__nodate';
+let datesInUse = [];          // in date order
+let dateCounts = new Map();   // date -> memories with exactly that date
+let dateFilter = '';
+
+/** Dates in use: story order of first appearance, or the order you set. */
+function orderedDates(entries) {
+    const story = [];
     const seen = new Set();
-    const list = [];
     for (const e of [...entries].sort(byStoryOrder)) {
         const d = e.memClusters.date;
-        if (d && !seen.has(d)) { seen.add(d); list.push(d); }
+        if (d && !seen.has(d)) { seen.add(d); story.push(d); }
     }
-    $('#mc_date_names').html(list.map(d => `<option value="${escapeHtml(d)}"></option>`).join(''));
+    const saved = (getStore()?.dateOrder || []).filter(d => seen.has(d));
+    if (!saved.length) return story;
+    const out = [...saved];
+    story.forEach((d, i) => {
+        if (out.includes(d)) return;
+        // A date not in your order goes after the date that comes before it in the story.
+        let at = -1;
+        for (let k = i - 1; k >= 0 && at < 0; k--) at = out.indexOf(story[k]);
+        out.splice(at + 1, 0, d);
+    });
+    return out;
+}
+
+function dateOptions(current, { none = 'No date' } = {}) {
+    const list = current && !datesInUse.includes(current) ? [...datesInUse, current] : datesInUse;
+    return `<option value="">${escapeHtml(none)}</option>`
+        + list.map(d => `<option value="${escapeHtml(d)}" ${d === current ? 'selected' : ''}>${escapeHtml(d)}</option>`).join('')
+        + `<option value="${NEW_DATE}">New date…</option>`;
+}
+
+/** A dropdown of the dates in use, with "New date…" to type one. */
+function datePickHtml(value, selClass = '', inputClass = '') {
+    return `<div class="mc-date-pick">
+        <select class="text_pole mc-date-sel ${selClass}">${dateOptions(value)}</select>
+        <input type="text" class="text_pole mc-date-new ${inputClass}" maxlength="60" placeholder="e.g. Day 3, evening" style="display:none">
+    </div>`;
+}
+
+function readDatePick(box) {
+    const v = String(box.find('.mc-date-sel').val() || '');
+    return v === NEW_DATE ? cleanDate(box.find('.mc-date-new').val()) : cleanDate(v);
+}
+
+/** Dates in use, in date order, for the pickers, the filter and the Dates section. */
+function refreshDateList(entries) {
+    datesInUse = orderedDates(entries);
+    dateCounts = new Map();
+    for (const e of entries) if (e.memClusters.date) dateCounts.set(e.memClusters.date, (dateCounts.get(e.memClusters.date) || 0) + 1);
+    if (dateFilter && dateFilter !== NO_DATE && !dateCounts.has(dateFilter)) dateFilter = '';
+    const pick = $('#mc_date_pick');
+    if (pick.length && pick.val() !== NEW_DATE) {
+        const cur = pick.val();
+        pick.html(dateOptions('', { none: 'Choose a date…' }));
+        if (datesInUse.includes(cur)) pick.val(cur);
+    }
+    const undated = entries.filter(e => !e.memClusters.date).length;
+    $('#mc_date_filter').html(`<option value="">All dates</option><option value="${NO_DATE}">No date (${undated})</option>`
+        + datesInUse.map(d => `<option value="${escapeHtml(d)}">${escapeHtml(d)} (${dateCounts.get(d)})</option>`).join('')).val(dateFilter);
+    renderDates(entries);
+}
+
+function renderDates(entries) {
+    const box = $('#mc_dates');
+    if (!box.length || box.find('.mc-date-form').length) return;
+    $('#mc_dates_story, #mc_dates_number').prop('disabled', datesInUse.length < 2);
+    if (!hasChat()) { box.html('<small>Open a chat to see its dates.</small>'); return; }
+    if (!datesInUse.length) { box.html(`<small>No memory has an in-story date yet.${entries.length ? ' Set one in a memory\'s editor, or with Select in the memory list.' : ''}</small>`); return; }
+    box.html(datesInUse.map((d, i) => {
+        const n = dateCounts.get(d) || 0;
+        const k = escapeHtml(d);
+        return `<div class="mc-date-row" data-date="${k}">
+            <span class="mc-move">
+                <i class="fa-solid fa-chevron-up mc-date-up ${i === 0 ? 'mc-off' : ''}" title="Earlier"></i>
+                <i class="fa-solid fa-chevron-down mc-date-down ${i === datesInUse.length - 1 ? 'mc-off' : ''}" title="Later"></i>
+            </span>
+            <span class="mc-date-name"><small class="mc-date">${k}</small> <small>${n} ${n === 1 ? 'memory' : 'memories'}</small></span>
+            <i class="fa-solid fa-pen mc-date-rename" title="Change this date on all ${n} ${n === 1 ? 'memory' : 'memories'}"></i>
+            <i class="fa-solid fa-filter mc-date-show" title="Show only these memories"></i>
+            <i class="fa-regular fa-calendar-xmark mc-date-del" title="Take this date off all ${n} ${n === 1 ? 'memory' : 'memories'}"></i>
+        </div>`;
+    }).join(''));
+}
+
+/** Change one date to another everywhere: memories, merged ranges, merged originals, carried dates. */
+async function renameDate(from, to) {
+    const store = getStore();
+    if (!store?.bookName || !Lore.bookExists(store.bookName) || !from) return null;
+    const value = cleanDate(to);
+    if (value === from) return { n: 0, ranges: 0 };
+    const map = (d) => {
+        if (!d) return d;
+        if (d === from) return value;
+        if (!d.includes(' – ')) return d;
+        const parts = d.split(' – ').map(x => (x.trim() === from ? value : x.trim())).filter(Boolean);
+        if (!parts.length) return '';
+        return parts[0] === parts[parts.length - 1] ? parts[0] : `${parts[0]} – ${parts[parts.length - 1]}`;
+    };
+    let n = 0, ranges = 0;
+    await Lore.mutateBook(store.bookName, (data) => {
+        for (const e of ourEntries(data)) {
+            const m = e.memClusters;
+            for (const src of m.sources || []) if (src.date) { const v = map(src.date); if (v) src.date = v; else delete src.date; }
+            if (!m.date) continue;
+            const v = map(m.date);
+            if (v === m.date) continue;
+            if (m.date === from) n++; else ranges++;
+            const auto = entryMemory(e) === m.memory;
+            if (v) m.date = v; else delete m.date;
+            if (auto) e.content = renderContent(m.character, m.memory, m.date);
+        }
+    });
+    for (const c of store.carryDates || []) c.date = map(c.date);
+    store.carryDates = (store.carryDates || []).filter(c => c.date);
+    if (store.dateOrder?.length) {
+        store.dateOrder = store.dateOrder.map(map).filter((d, i, a) => d && a.indexOf(d) === i);
+    }
+    if (dateFilter === from) dateFilter = value || '';
+    await saveStore();
+    return { n, ranges, merged: !!value && dateCounts.has(value) };
+}
+
+async function moveDate(date, dir) {
+    const store = getStore();
+    const i = datesInUse.indexOf(date);
+    const j = i + dir;
+    if (!store || i < 0 || j < 0 || j >= datesInUse.length) return;
+    const order = [...datesInUse];
+    [order[i], order[j]] = [order[j], order[i]];
+    store.dateOrder = order;
+    await saveStore();
+    updateUI();
+}
+
+async function setDateOrder(mode) {
+    const store = getStore();
+    if (!store) return;
+    if (mode === 'story') delete store.dateOrder;
+    else store.dateOrder = [...datesInUse].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+    await saveStore();
+    toastr.success(mode === 'story' ? 'Dates are in story order again.' : 'Dates sorted by their numbers.', TITLE, { timeOut: 2500 });
+    updateUI();
+}
+
+function openRenameDate(date, row) {
+    closeDateForm();
+    const n = dateCounts.get(date) || 0;
+    $(row).addClass('mc-editing').hide().after(`<div class="mc-date-form mc-edit-form">
+        <label><small>Change "${escapeHtml(date)}" on all ${n} ${n === 1 ? 'memory' : 'memories'} to</small>
+        <input type="text" class="text_pole mc-date-to" maxlength="60" value="${escapeHtml(date)}"></label>
+        <small class="mc-hint">Typing a date already in use combines the two. Merged memories dated from or to it are changed too. Leave it empty to take the date off.</small>
+        ${formButtons('Change')}</div>`);
+    const form = $(row).next('.mc-date-form')[0];
+    const save = async () => {
+        const to = cleanDate($(form).find('.mc-date-to').val());
+        if (!to) { closeDateForm(); return clearDateEverywhere(date); }
+        const r = await renameDate(date, to);
+        closeDateForm();
+        if (r && (r.n || r.ranges)) {
+            toastr.success(`Changed ${r.n} ${r.n === 1 ? 'memory' : 'memories'} from "${date}" to "${to}"${r.ranges ? `, and ${r.ranges} merged ${r.ranges === 1 ? 'range' : 'ranges'}` : ''}${r.merged ? `; it is now one date with the memories already dated "${to}"` : ''}.`, TITLE, { timeOut: 4000 });
+        }
+        updateUI();
+    };
+    form.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeDateForm(); updateUI(); }
+        else if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); save(); }
+    });
+    $(form).find('.mc-edit-save').on('click', (ev) => { ev.preventDefault(); save(); });
+    $(form).find('.mc-edit-cancel').on('click', (ev) => { ev.preventDefault(); closeDateForm(); updateUI(); });
+    $(form).find('.mc-date-to').trigger('focus').trigger('select');
+}
+
+function closeDateForm() {
+    $('#mc_dates .mc-date-form').remove();
+    $('#mc_dates .mc-editing').removeClass('mc-editing').show();
+}
+
+async function clearDateEverywhere(date) {
+    const n = dateCounts.get(date) || 0;
+    const ctx = SillyTavern.getContext();
+    if (getSettings().confirmDelete) {
+        const ok = await ctx.callGenericPopup(`<h3>Take "${escapeHtml(date)}" off ${n} ${n === 1 ? 'memory' : 'memories'}?</h3><p>The memories are kept, without a date. Merged memories dated from or to it keep their other date.</p>`, ctx.POPUP_TYPE.CONFIRM, '', { okButton: 'Remove date', cancelButton: 'Cancel' });
+        if (!ok) { updateUI(); return; }
+    }
+    const r = await renameDate(date, '');
+    if (r) toastr.success(`Took the date "${date}" off ${r.n} ${r.n === 1 ? 'memory' : 'memories'}${r.ranges ? ` and ${r.ranges} merged ${r.ranges === 1 ? 'range' : 'ranges'}` : ''}.`, TITLE, { timeOut: 3500 });
+    updateUI();
 }
 
 /** Put memories in a storyline ('' removes it). Marks them as set by hand. */
@@ -2852,7 +3036,7 @@ function renderThreads(data) {
     $('#mc_reset_threads').prop('disabled', !hasChat() || running);
     $('#mc_thread_add').prop('disabled', !hasChat());
     $('#mc_regroup_hint').toggle(!has);
-    if (!hasChat()) { box.html('<small>Open a chat to see its storylines.</small>'); refreshThreadFilter([]); return; }
+    if (!hasChat()) { box.html('<small>Open a chat to see its storylines.</small>'); refreshThreadFilter([]); refreshDateList([]); return; }
     const threads = collectThreads(entries);
     refreshThreadFilter(threads);
     refreshDateList(entries);
@@ -2973,9 +3157,29 @@ function refreshThreadFilter(threads) {
 }
 
 function passesFilter(e) {
+    if (dateFilter && (dateFilter === NO_DATE ? !!e.memClusters.date : e.memClusters.date !== dateFilter)) return false;
     if (!threadFilter) return true;
     const t = norm(e.memClusters.thread || '');
     return threadFilter === NO_THREAD ? !t : t === threadFilter;
+}
+
+/** Date order first (undated last), story order within a date. */
+function byDateOrder(a, b) {
+    const ia = a.memClusters.date ? datesInUse.indexOf(a.memClusters.date) : Infinity;
+    const ib = b.memClusters.date ? datesInUse.indexOf(b.memClusters.date) : Infinity;
+    return (ia === ib ? 0 : ia < ib ? -1 : 1) || byStoryOrder(a, b);
+}
+
+/** Rows of a list, with a heading wherever the date changes when sorted by date. */
+function listRows(list, opts) {
+    const byDate = getSettings().browserSort === 'date';
+    let last = null;
+    return list.map((e, i) => {
+        const d = e.memClusters.date || '';
+        const head = byDate && d !== last ? `<li class="mc-date-head"><small><i class="fa-regular fa-calendar"></i> ${d ? escapeHtml(d) : 'No date'}</small></li>` : '';
+        last = d;
+        return head + memoryLi(e, i, list.length, opts);
+    }).join('');
 }
 
 function renderAssignBar() {
@@ -3112,25 +3316,27 @@ async function renderStatus() {
 
     renderThreads(data);
     renderAssignBar();
-    const canMove = !selectMode && !threadFilter;
+    const byDate = getSettings().browserSort === 'date';
+    const order = byDate ? byDateOrder : byStoryOrder;
+    const canMove = !selectMode && !threadFilter && !dateFilter && !byDate;
     const sorted = [...groups.values()].sort((a, b) => (a.kind === KIND.CARD ? -1 : 0) - (b.kind === KIND.CARD ? -1 : 0) || a.name.localeCompare(b.name));
-    const empty = threadFilter && entries.length ? '<small>No memories in this storyline.</small>' : '<small>No memories yet.</small>';
+    const empty = (threadFilter || dateFilter) && entries.length ? '<small>No memories match this filter.</small>' : '<small>No memories yet.</small>';
     if (getSettings().browserView === 'flat') {
         // Every character's memories in one list, in story order.
-        const all = sorted.flatMap(g => g.list).sort(byStoryOrder);
+        const all = sorted.flatMap(g => g.list).sort(order);
         browser.html(all.length
-            ? `<div class="mc-flat-head"><small>${all.length} ${all.length === 1 ? 'memory' : 'memories'} of ${sorted.length} ${sorted.length === 1 ? 'character' : 'characters'}, in story order. Moving one here places it among everyone's memories.</small></div>
-               <ul class="mc-list mc-flat" data-key="${ALL_KEY}">${all.map((e, i) => memoryLi(e, i, all.length, { canMove, showWho: true })).join('')}</ul>`
+            ? `<div class="mc-flat-head"><small>${all.length} ${all.length === 1 ? 'memory' : 'memories'} of ${sorted.length} ${sorted.length === 1 ? 'character' : 'characters'}, ${byDate ? 'by in-story date' : 'in story order. Moving one here places it among everyone\'s memories'}.</small></div>
+               <ul class="mc-list mc-flat" data-key="${ALL_KEY}">${listRows(all, { canMove, showWho: true })}</ul>`
             : empty);
     } else {
         browser.html(sorted.map(g => {
             const dg = digestFor(data, g.key);
-            const list = g.list.sort(byStoryOrder);
+            const list = g.list.sort(order);
             return `
             <details class="mc-char" data-key="${escapeHtml(g.key)}" ${openKeys.has(g.key) ? 'open' : ''}>
                 <summary><b>${escapeHtml(g.name)}</b> <small>${g.kind === KIND.CARD ? 'card' : g.kind === KIND.USER ? 'you' : 'side character'} · ${g.list.length}</small></summary>
                 ${dg ? `<div class="mc-digest"><i class="fa-solid fa-book-open" title="Overview"></i> <span>${escapeHtml(digestText(dg))}${dg.memClusters.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you"></i>' : ''}</span> <i class="fa-solid fa-pen mc-edit" data-uid="${dg.uid}" title="Edit this overview"></i> <i class="fa-solid fa-trash-can mc-del" data-uid="${dg.uid}" title="Delete this overview (it will be rewritten)"></i></div>` : ''}
-                <ul class="mc-list" data-key="${escapeHtml(g.key)}">${list.map((e, i) => memoryLi(e, i, list.length, { canMove })).join('')}</ul>
+                <ul class="mc-list" data-key="${escapeHtml(g.key)}">${listRows(list, { canMove })}</ul>
                 <div class="mc-add menu_button" data-key="${escapeHtml(g.key)}" title="Write a memory for ${escapeHtml(g.name)} yourself"><i class="fa-solid fa-plus"></i> Add a memory for ${escapeHtml(g.name)}</div>
             </details>`;
         }).join('') || empty);
@@ -3198,7 +3404,7 @@ function onSettingInput(el) {
         }), 600);
     }
     if (['enabled', 'paused', 'holdBackTurns', 'maxTurnsPerBatch', 'includeHidden'].includes(key)) updateUI();
-    if (key === 'browserView') { if (editingUid !== null) closeEditor(); renderStatus(); }
+    if (key === 'browserView' || key === 'browserSort') { if (editingUid !== null) closeEditor(); renderStatus(); }
     if (key === 'enabled' && !v) clearInjection();
 }
 
@@ -3351,16 +3557,39 @@ function bindUI() {
     };
     const doDate = async (clear) => {
         if (!selectedUids.size) { toastr.info('Select some memories first.', TITLE); return; }
-        const date = clear ? '' : cleanDate($('#mc_date_value').val());
-        if (!clear && !date) { toastr.info('Type or pick an in-story date.', TITLE); $('#mc_date_value').trigger('focus'); return; }
+        const date = clear ? '' : readDatePick($('#mc_date_pick').closest('.mc-date-pick'));
+        if (!clear && !date) { toastr.info('Pick an in-story date, or choose "New date…" and type one.', TITLE); ($('#mc_date_pick').val() === NEW_DATE ? $('#mc_date_value') : $('#mc_date_pick')).trigger('focus'); return; }
         const n = await assignDate([...selectedUids], date);
         if (!n) return;
         toastr.success(clear ? `Removed the in-story date from ${n} ${n === 1 ? 'memory' : 'memories'}.` : `Dated ${n} ${n === 1 ? 'memory' : 'memories'} "${date}".`, TITLE, { timeOut: 3000 });
         selectedUids.clear();
-        $('#mc_date_value').val('');
+        $('#mc_date_value').val('').hide();
+        $('#mc_date_pick').val('');
         updateUI();
     };
     $('#mc_date_go').on('click', () => doDate(false));
+    $(document).on('change', '#mc_settings .mc-date-sel', function () {
+        const input = $(this).siblings('.mc-date-new');
+        const isNew = this.value === NEW_DATE;
+        input.toggle(isNew);
+        if (isNew) input.trigger('focus');
+    });
+    $('#mc_date_filter').on('change', function () { dateFilter = this.value; selectedUids.clear(); renderStatus(); });
+    $(document).on('click', '#mc_dates .mc-date-up, #mc_dates .mc-date-down', function () {
+        if ($(this).hasClass('mc-off')) return;
+        moveDate($(this).closest('.mc-date-row').attr('data-date'), $(this).hasClass('mc-date-up') ? -1 : 1);
+    });
+    $(document).on('click', '#mc_dates .mc-date-rename', function () { const row = $(this).closest('.mc-date-row'); openRenameDate(row.attr('data-date'), row[0]); });
+    $(document).on('click', '#mc_dates .mc-date-del', function () { clearDateEverywhere($(this).closest('.mc-date-row').attr('data-date')); });
+    $(document).on('click', '#mc_dates .mc-date-show', function () {
+        dateFilter = $(this).closest('.mc-date-row').attr('data-date');
+        renderStatus();
+        const list = document.querySelector('#mc_browser');
+        list?.closest('details')?.setAttribute('open', '');
+        list?.scrollIntoView({ block: 'nearest' });
+    });
+    $('#mc_dates_story').on('click', () => setDateOrder('story'));
+    $('#mc_dates_number').on('click', () => setDateOrder('number'));
     $('#mc_date_clear').on('click', () => doDate(true));
     $('#mc_date_value').on('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); doDate(false); } });
     $('#mc_assign_go').on('click', () => doAssign(false));
@@ -3466,6 +3695,7 @@ async function onChatChanged() {
     clearTimeout(updateTimer);
     selectedUids.clear();
     selectMode = false;
+    dateFilter = '';
     threadFilter = '';
     rangeMode = false;
     rangeAnchor = null;
