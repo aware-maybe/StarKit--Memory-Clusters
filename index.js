@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
@@ -525,7 +525,7 @@ function digestText(e) {
 /** Story-order sort key: when the memory (or a merged entry's oldest source) was made. */
 function orderKey(e) {
     const m = e.memClusters;
-    if (m.sources?.length) return Math.min(...m.sources.map(x => x.created || Infinity));
+    if (m.sources?.length) return m.sources.reduce((min, x) => Math.min(min, x.created || Infinity), Infinity);
     return m.created || e.uid;
 }
 
@@ -1038,9 +1038,11 @@ async function maybeConsolidate(bookName, charKey) {
     if (!merged?.length) { log('Consolidation skipped: no usable reply'); return; }
 
     // Flattened originals, so a rollback can restore exactly what survives.
-    const sources = pool.flatMap(e => e.memClusters.sources?.length
+    // Deduplicated: every merged entry carries the whole list, so pooling several
+    // merged entries again would otherwise multiply it with each merge.
+    const sources = dedupeSources(pool.flatMap(e => e.memClusters.sources?.length
         ? e.memClusters.sources
-        : [{ sid: e.memClusters.id, batchId: e.memClusters.batchId, memory: e.memClusters.memory, keys: e.memClusters.keys, how: e.memClusters.how, source: e.memClusters.source, created: e.memClusters.created, importance: e.memClusters.importance, thread: e.memClusters.thread, entities: e.memClusters.entities }]);
+        : [{ sid: e.memClusters.id, batchId: e.memClusters.batchId, memory: e.memClusters.memory, keys: e.memClusters.keys, how: e.memClusters.how, source: e.memClusters.source, created: e.memClusters.created, importance: e.memClusters.importance, thread: e.memClusters.thread, entities: e.memClusters.entities }]));
     const newest = sources.reduce((a, b) => (b.created > a.created ? b : a), sources[0]);
     const c = { key: charKey, name: meta0.character, kind: meta0.kind, filter: pool[0].characterFilter?.names?.[0] || charKey.replace(/^card:/, '') };
 
@@ -1146,6 +1148,55 @@ async function refreshMissingDigests(bookName) {
     }
 }
 
+// ─── Merged-source repair ────────────────────────────────────────────
+
+function sourceKey(src) {
+    return src?.sid || `${src?.batchId || ''}|${norm(src?.memory || '')}`;
+}
+
+/** One copy of each original memory, in the order first seen. */
+function dedupeSources(list) {
+    const seen = new Map();
+    for (const src of list || []) {
+        if (!src || typeof src !== 'object') continue;
+        const k = sourceKey(src);
+        if (!seen.has(k)) seen.set(k, src);
+    }
+    return [...seen.values()];
+}
+
+const repairedBooks = new Set();
+
+/**
+ * Versions up to 1.2.0 copied merged sources over and over, so after several
+ * merges a lorebook could grow past what JavaScript can save ("Invalid string
+ * length"). Shrink such books once per session.
+ */
+async function repairBook(bookName) {
+    if (!bookName || repairedBooks.has(bookName) || !Lore.bookExists(bookName)) return;
+    const data = await Lore.loadBook(bookName);
+    if (!data) return;
+    const needs = Object.values(data.entries || {}).some(e => {
+        const src = e?.memClusters?.sources;
+        return Array.isArray(src) && src.length > 1 && dedupeSources(src).length !== src.length;
+    });
+    if (!needs) { repairedBooks.add(bookName); return; }
+    let before = 0;
+    let after = 0;
+    await Lore.mutateBook(bookName, (d) => {
+        for (const e of Object.values(d.entries || {})) {
+            const m = e?.memClusters;
+            if (!Array.isArray(m?.sources)) continue;
+            before += m.sources.length;
+            m.sources = dedupeSources(m.sources);
+            after += m.sources.length;
+        }
+    });
+    repairedBooks.add(bookName);
+    log(`Repaired ${bookName}: merged sources ${before} -> ${after}`);
+    notify('info', `Repaired this chat's memory lorebook: removed ${(before - after).toLocaleString()} duplicate copies of merged memories that had made it too large to save.`, { timeOut: 8000 });
+}
+
 // ─── Verification & rollback ─────────────────────────────────────────
 
 /** Find a hash sequence in the chat, trying the old start first. */
@@ -1166,6 +1217,7 @@ function locate(cur, hashes, hint, from) {
 async function verifyHistory() {
     const store = getStore();
     if (!store || !store.batches.length) return 0;
+    if (!store.sharedFork) await repairBook(store.bookName);
     const chat = SillyTavern.getContext().chat;
     const cur = chat.map(msgHash);
     const stale = [];
@@ -1181,10 +1233,12 @@ async function verifyHistory() {
     if (!stale.length) { if (moved) await saveStore(); return 0; }
 
     const staleIds = new Set(stale.map(b => b.id));
-    store.batches = store.batches.filter(b => !staleIds.has(b.id));
+    // Remove the memories first: if that fails, the batches stay recorded and
+    // the rollback is tried again, instead of the messages being read twice.
     if (store.bookName && Lore.bookExists(store.bookName) && !store.sharedFork) {
         await removeBatchEntries(store.bookName, staleIds);
     }
+    store.batches = store.batches.filter(b => !staleIds.has(b.id));
     store.sharedFork = false;
     await saveStore();
     log(`Undid ${stale.length} batch(es) whose messages changed`);
@@ -2069,6 +2123,7 @@ function scheduleVerify() {
             if (undone) scheduleUpdate();
         } catch (e) {
             console.warn(LOG, 'Verify failed:', e);
+            notify('error', `Could not update memories after the message change: ${e.message}`);
         }
         updateUI();
     }, TUNING.verifyDelay);
