@@ -265,3 +265,5 @@ pre.mc-preview {
 .memory-clusters-settings .mc-browser ul.mc-flat li.mc-picked { background: var(--black30a, rgba(0, 0, 0, 0.3)); }
 .memory-clusters-settings .mc-browser ul.mc-flat li.ui-sortable-helper { background: var(--black50a, rgba(0, 0, 0, 0.5)); }
 .memory-clusters-settings .mc-browser ul.mc-flat li.ui-sortable-placeholder { visibility: visible !important; border: 1px dashed var(--SmartThemeBorderColor, #555); height: 1.6em; }
+.memory-clusters-settings .mc-thread-about { margin: 2px 0 4px; opacity: 0.85; font-style: italic; }
+.memory-clusters-settings .mc-thread-form { margin: 6px 0; }

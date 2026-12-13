@@ -34,10 +34,12 @@
                     <select id="mc_thread_filter" class="text_pole mc-thread-filter" title="Show only the memories of one storyline"></select>
                 </div>
                 <div id="mc_assign_bar" class="mc-assign-bar" style="display:none">
-                    <div><b id="mc_selected_count">0</b> selected · <span class="mc-link" id="mc_select_all">select all shown</span> · <span class="mc-link" id="mc_select_none">none</span>
-                        · <span id="mc_select_range" class="mc-link" title="Tap the first memory, then the last: everything in between is selected. On a keyboard you can also hold Shift while ticking."><i class="fa-solid fa-arrows-up-down"></i> select range</span>
-                        <small id="mc_range_hint" class="mc-hint" style="display:none"></small></div>
-                    <small class="mc-hint">Hold Shift while ticking to select (or clear) everything in between.</small>
+                    <div><b id="mc_selected_count">0</b> selected · <span class="mc-link" id="mc_select_all">select all shown</span> · <span class="mc-link" id="mc_select_none">none</span></div>
+                    <div class="mc-buttons">
+                        <button id="mc_select_range" class="menu_button" title="Tap the first memory, then the last: everything in between is selected. On a keyboard you can also hold Shift while ticking."><i class="fa-solid fa-arrows-up-down"></i> Select range</button>
+                    </div>
+                    <small id="mc_range_hint" class="mc-hint" style="display:none"></small>
+                    <small class="mc-hint">To select a run of memories, press "Select range" and tap the first and then the last one. With a keyboard you can also hold Shift while ticking the last one.</small>
                     <div class="mc-assign-row">
                         <input id="mc_assign_name" class="text_pole" type="text" list="mc_thread_names" maxlength="60" placeholder="Storyline (pick one or type a new name)">
                         <datalist id="mc_thread_names"></datalist>
@@ -64,9 +66,12 @@
             <details class="mc-section">
                 <summary>Storylines</summary>
                 <div class="mc-buttons">
-                    <button id="mc_regroup" class="menu_button" disabled><i class="fa-solid fa-wand-magic-sparkles"></i> Regroup with AI</button>
+                    <button id="mc_regroup" class="menu_button" disabled title="Let the memory model sort the memories into storylines, keeping names that fit"><i class="fa-solid fa-wand-magic-sparkles"></i> Regroup with AI</button>
+                    <button id="mc_rebuild_threads" class="menu_button" disabled title="Clear every storyline and have the memory model sort all memories again, without the current names"><i class="fa-solid fa-rotate"></i> Rebuild from scratch</button>
+                    <button id="mc_reset_threads" class="menu_button" disabled title="Take every memory out of its storyline and delete all storyline summaries (no request to the memory model)"><i class="fa-solid fa-eraser"></i> Reset</button>
+                    <button id="mc_thread_add" class="menu_button" disabled title="Add a storyline of your own"><i class="fa-solid fa-plus"></i> Add a storyline</button>
                 </div>
-                <small id="mc_regroup_hint">Regrouping is available once the whole chat has been read. Use "Update now" (or "Rebuild") first.</small>
+                <small id="mc_regroup_hint">Storylines appear once the chat has memories. You can add your own at any time.</small>
                 <div id="mc_threads" class="mc-threads"></div>
                 <small>Storylines are listed in the order they first come up. A summary is written from every character's memories of that storyline, in story order. Summaries are for you to read: they are not sent to the characters, since that would tell each of them what only the others know.</small>
                 <label class="checkbox_label"><input type="checkbox" data-setting="offerRegroup"> <span>Offer to regroup when a whole chat has been read</span></label>

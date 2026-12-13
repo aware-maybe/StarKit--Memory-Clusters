@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
@@ -146,7 +146,7 @@ A storyline is one ongoing plot or situation that runs across several scenes: a 
 
 Rules:
 - Prefer a few broad storylines over many narrow ones. Memories about the same events belong to the same storyline, even when different characters remember them.
-- Keep these storylines, with this exact spelling, wherever they fit:
+- Use these storylines, with this exact spelling, wherever they fit (some have a description after the colon; reply with the name only):
 {{known}}
 - The memories currently use these names; keep a name if it fits, rename it if it is vague, merge names that are the same plot:
 {{current}}
@@ -178,6 +178,26 @@ const DEFAULT_ENTRY_TEMPLATE = '[{{character}}\'s memory] {{memory}}';
 const DEFAULT_INJECT_TEMPLATE = `[Memories of {{character}}: only things {{character}} personally experienced, witnessed or was told. {{character}} knows nothing else about past events beyond these and what is in the current scene.]
 {{digest}}
 {{memories}}`;
+
+const LEGACY_REGROUP_PROMPT_V1 = `Below are memories that characters in a story have, numbered and in story order. Each says which character has it and how they learned it. Sort them into storylines.
+
+A storyline is one ongoing plot or situation that runs across several scenes: a quest, a mystery, a relationship, a conflict, a scheme, a journey. Everyday background that belongs to no plot goes in "{{misc}}".
+
+Rules:
+- Prefer a few broad storylines over many narrow ones. Memories about the same events belong to the same storyline, even when different characters remember them.
+- Keep these storylines, with this exact spelling, wherever they fit:
+{{known}}
+- The memories currently use these names; keep a name if it fits, rename it if it is vague, merge names that are the same plot:
+{{current}}
+- New names: 2 to 5 words, title case, specific to this story.
+- Every numbered memory gets exactly one storyline.
+
+<memories>
+{{memories}}
+</memories>
+
+Reply with JSON only, giving the storyline for every number:
+{"assign":{"1":"<storyline>","2":"<storyline>"}}`;
 
 const LEGACY_EXTRACT_PROMPT_V1 = `<cast>
 {{cast}}
@@ -345,6 +365,7 @@ function getSettings() {
     if (s.extractPrompt === LEGACY_EXTRACT_PROMPT_V1) s.extractPrompt = DEFAULT_EXTRACT_PROMPT;
     if (s.consolidatePrompt === LEGACY_CONSOLIDATE_PROMPT_V1) s.consolidatePrompt = DEFAULT_CONSOLIDATE_PROMPT;
     if (s.injectTemplate === LEGACY_INJECT_TEMPLATE_V1) s.injectTemplate = DEFAULT_INJECT_TEMPLATE;
+    if (s.regroupPrompt === LEGACY_REGROUP_PROMPT_V1) s.regroupPrompt = DEFAULT_REGROUP_PROMPT;
     if (!Array.isArray(s.excludedCards)) s.excludedCards = [];
     return s;
 }
@@ -1085,6 +1106,7 @@ function existingThreads(data) {
     const add = (t) => { const k = norm(t); if (k && !seen.has(k)) seen.set(k, t); };
     for (const b of [...(store?.batches || [])].sort((a, b) => b.end - a.end)) for (const t of b.activeThreads || []) add(t);
     for (const e of ourEntries(data).sort(byStoryOrder).reverse()) if (e.memClusters.thread) add(e.memClusters.thread);
+    for (const t of Object.values(store?.threads || {})) add(t.name);
     return [...seen.values()].slice(0, TUNING.maxThreads);
 }
 
@@ -2270,6 +2292,8 @@ function setPicked(box, on) {
 
 /** Popup checkbox state for "keep storylines you set by hand". */
 let regroupKeepManual = true;
+/** Popup checkbox state for "use / keep the storylines you added". */
+let regroupKeepAdded = true;
 
 /** Everything in this chat has been read (nothing unread, no re-reads waiting). */
 function buildDone() {
@@ -2290,6 +2314,13 @@ function collectThreads(entries) {
         const g = map.get(k);
         g.list.push(e);
         g.characters.add(e.memClusters.character);
+    }
+    // Storylines you added (or described) yourself, listed even before any memory is in them.
+    const added = Object.entries(getStore()?.threads || {}).sort((a, b) => (a[1].created || 0) - (b[1].created || 0));
+    for (const [k, t] of added) {
+        if (!map.has(k)) map.set(k, { key: k, name: t.name, list: [], characters: new Set() });
+        map.get(k).added = true;
+        map.get(k).about = t.about || '';
     }
     return [...map.values()];
 }
@@ -2337,52 +2368,81 @@ async function withJob(label, fn) {
     }
 }
 
-async function regroupStorylines({ ask = true } = {}) {
+/** Storylines you added yourself: { key: { name, about, created } } (they exist even with no memories yet). */
+function addedThreads(store = getStore()) {
+    if (!store) return {};
+    if (!store.threads || typeof store.threads !== 'object') store.threads = {};
+    return store.threads;
+}
+
+/**
+ * Sort memories into storylines with the memory model.
+ * fromScratch: ignore every current storyline name (only the ones you added are offered) and
+ * replace all storylines, hand-set ones included. Nothing changes unless every request succeeds.
+ */
+async function regroupStorylines({ ask = true, fromScratch = false } = {}) {
     const store = getStore();
-    if (!buildDone()) {
-        toastr.info('Read the whole chat first ("Update now"), then regroup.', TITLE);
-        return;
-    }
+    if (!hasChat() || !store?.bookName || !Lore.bookExists(store.bookName)) { toastr.info('No memories to regroup yet.', TITLE); return; }
+    if (running) { toastr.info('The memory model is busy. Try again when the current update is done.', TITLE); return; }
     const s = getSettings();
     const data = await Lore.loadBook(store.bookName);
     const all = ourEntries(data).sort(byStoryOrder);
     if (!all.length) { toastr.info('No memories to regroup yet.', TITLE); return; }
-    const manual = all.filter(e => e.memClusters.threadLocked);
+    const manual = fromScratch ? [] : all.filter(e => e.memClusters.threadLocked);
     const chunk = Math.max(10, Number(s.regroupChunk) || TUNING.regroupChunk);
+    const added = Object.values(addedThreads(store));
 
     if (ask) {
         const ctx = SillyTavern.getContext();
         regroupKeepManual = true;
-        const todo = all.length - manual.length;
-        const html = `<h3>Regroup memories by storyline?</h3>
-            <p>The memory model reads all <b>${all.length}</b> memories in story order and puts each into a storyline, merging storylines that are really the same plot and splitting ones that mix unrelated plots.</p>
-            <p>This takes <b>${Math.ceil(all.length / chunk)}</b> ${Math.ceil(all.length / chunk) === 1 ? 'request' : 'requests'} to the memory model (${chunk} memories per request).</p>
-            ${manual.length ? `<label class="checkbox_label"><input type="checkbox" id="mc_regroup_keep" checked> <span>Keep the storylines you set by hand (${manual.length} ${manual.length === 1 ? 'memory' : 'memories'}); only ${todo} will be regrouped</span></label>` : ''}
-            <p><small>Storyline summaries that no longer match their memories are marked out of date; you can update them afterwards.</small></p>`;
-        const ok = await ctx.callGenericPopup(html, ctx.POPUP_TYPE.CONFIRM, '', { okButton: 'Regroup', cancelButton: 'Cancel' });
+        regroupKeepAdded = true;
+        const unread = planWork({ includeHeld: true }).ranges.reduce((a, r) => a + r.turns, 0);
+        const requests = Math.ceil(all.length / chunk);
+        const html = `<h3>${fromScratch ? 'Rebuild storylines from scratch?' : 'Regroup memories by storyline?'}</h3>
+            ${fromScratch
+                ? `<p>Every storyline is cleared and the memory model sorts all <b>${all.length}</b> memories into new storylines, in story order, without seeing the current names. Storylines you set by hand are replaced too, and all storyline summaries are deleted.</p>`
+                : `<p>The memory model reads all <b>${all.length}</b> memories in story order and puts each into a storyline, merging storylines that are really the same plot and splitting ones that mix unrelated plots.</p>`}
+            <p>This takes <b>${requests}</b> ${requests === 1 ? 'request' : 'requests'} to the memory model (${chunk} memories per request). If any request fails, nothing is changed.</p>
+            ${added.length ? `<label class="checkbox_label"><input type="checkbox" id="mc_regroup_added" checked> <span>Use the storylines you added (${added.map(t => escapeHtml(t.name)).join(', ')})</span></label>` : ''}
+            ${manual.length ? `<label class="checkbox_label"><input type="checkbox" id="mc_regroup_keep" checked> <span>Keep the storylines you set by hand (${manual.length} ${manual.length === 1 ? 'memory' : 'memories'}); only ${all.length - manual.length} will be regrouped</span></label>` : ''}
+            ${unread ? `<p><small>${unread} ${unread === 1 ? 'reply hasn\'t' : 'replies haven\'t'} been read for memories yet. Their memories get storylines when they are read, from the names in use then.</small></p>` : ''}
+            ${fromScratch ? '' : '<p><small>Storyline summaries that no longer match their memories are marked out of date; you can update them afterwards.</small></p>'}`;
+        const ok = await ctx.callGenericPopup(html, ctx.POPUP_TYPE.CONFIRM, '', { okButton: fromScratch ? 'Rebuild' : 'Regroup', cancelButton: 'Cancel' });
         if (!ok) return;
     }
     const keep = manual.length ? regroupKeepManual : false;
+    const useAdded = added.length ? regroupKeepAdded : false;
 
-    await withJob('Regrouping memories by storyline…', async () => {
+    await withJob(fromScratch ? 'Rebuilding storylines…' : 'Regrouping memories by storyline…', async () => {
         const todo = all.filter(e => !(keep && e.memClusters.threadLocked));
         const canon = new Map();   // norm -> spelling
-        const addName = (t) => { const k = norm(t); if (k && !canon.has(k)) canon.set(k, t.trim().slice(0, 60)); return canon.get(k); };
+        const addName = (t) => {
+            let v = String(t).trim();
+            // "Name: description" or "Name (…)" echoed back for a known storyline: keep the name.
+            for (const name of canon.values()) {
+                if (v.length > name.length && v.toLowerCase().startsWith(name.toLowerCase()) && /^\s*[:(—–-]/.test(v.slice(name.length))) { v = name; break; }
+            }
+            const k = norm(v);
+            if (k && !canon.has(k)) canon.set(k, v.slice(0, 60));
+            return canon.get(k);
+        };
+        const about = new Map();
+        if (useAdded) for (const t of added) { addName(t.name); if (t.about) about.set(norm(t.name), t.about); }
         for (const e of manual) if (keep && e.memClusters.thread) addName(e.memClusters.thread);
-        const current = [...new Set(all.map(e => e.memClusters.thread).filter(Boolean))];
+        const current = fromScratch ? [] : [...new Set(all.map(e => e.memClusters.thread).filter(Boolean))];
 
         const assigned = new Map();   // uid -> name
         const parts = Math.ceil(todo.length / chunk);
         for (let p = 0; p < parts; p++) {
             const part = todo.slice(p * chunk, (p + 1) * chunk);
-            setStatus(`Regrouping memories by storyline (${p + 1} of ${parts})…`);
+            setStatus(`${fromScratch ? 'Rebuilding storylines' : 'Regrouping memories by storyline'} (${p + 1} of ${parts})…`);
             const prompt = fill(s.regroupPrompt || DEFAULT_REGROUP_PROMPT, {
-                known: canon.size ? [...canon.values()].map(t => `- ${t}`).join('\n') : '(none yet)',
+                known: canon.size ? [...canon.entries()].map(([k, t]) => `- ${t}${about.get(k) ? `: ${about.get(k)}` : ''}`).join('\n') : '(none yet)',
                 current: current.length ? current.map(t => `- ${t}`).join('\n') : '(none)',
                 memories: part.map((e, i) => `${i + 1}. ${memoryLine(e)}`).join('\n'),
                 misc: TUNING.miscThread,
             });
-            const raw = await callLLM(s.systemPrompt || DEFAULT_SYSTEM_PROMPT, prompt, { failMessage: 'Regrouping failed; nothing was changed.' });
+            const raw = await callLLM(s.systemPrompt || DEFAULT_SYSTEM_PROMPT, prompt, { failMessage: `${fromScratch ? 'Rebuilding' : 'Regrouping'} failed; nothing was changed.` });
             if (!raw) return;
             const map = parseAssign(raw);
             if (!map) {
@@ -2410,14 +2470,20 @@ async function regroupStorylines({ ask = true } = {}) {
 
         let changed = 0;
         await Lore.mutateBook(store.bookName, (d) => {
-            for (const [uid, name] of assigned) {
-                const m = d.entries[uid]?.memClusters;
-                if (!m || (keep && m.threadLocked)) continue;
-                if (m.thread !== name) changed++;
+            for (const e of ourEntries(d)) {
+                const m = e.memClusters;
+                if (keep && m.threadLocked) continue;
+                const name = assigned.get(e.uid) ?? (fromScratch ? '' : null);
+                if (name === null) continue;
+                if ((m.thread || '') !== name) changed++;
                 m.thread = name;
                 if (!keep) delete m.threadLocked;
             }
         });
+        if (fromScratch) {
+            store.threadSummaries = {};
+            if (!useAdded) store.threads = {};
+        }
         // Each batch's active storylines: those of its own memories now; otherwise the old names mapped across.
         const after = ourEntries(await Lore.loadBook(store.bookName));
         const byBatch = new Map();
@@ -2430,14 +2496,110 @@ async function regroupStorylines({ ask = true } = {}) {
         for (const b of store.batches) {
             const own = byBatch.get(b.id);
             if (own?.size) b.activeThreads = [...own];
+            else if (fromScratch) b.activeThreads = [];
             else if (b.activeThreads?.length) b.activeThreads = [...new Set(b.activeThreads.map(t => rename.get(norm(t)) || t))];
         }
         store.regroupedAt = Date.now();
         await saveStore();
         const count = new Set(assigned.values()).size;
-        notify('success', `Regrouped ${assigned.size} memories into ${count} ${count === 1 ? 'storyline' : 'storylines'} (${changed} changed).`, { timeOut: 5000 });
+        notify('success', `${fromScratch ? 'Rebuilt storylines' : 'Regrouped'}: ${assigned.size} memories in ${count} ${count === 1 ? 'storyline' : 'storylines'} (${changed} changed).`, { timeOut: 5000 });
         log('Regroup result:', Object.fromEntries([...assigned].map(([u, n]) => [u, n])));
     });
+}
+
+/** Clear every storyline (no request to the memory model). */
+async function resetStorylines() {
+    const store = getStore();
+    if (!hasChat() || !store?.bookName || !Lore.bookExists(store.bookName)) return;
+    if (running) { toastr.info('The memory model is busy. Try again when the current update is done.', TITLE); return; }
+    const data = await Lore.loadBook(store.bookName);
+    const withThread = ourEntries(data).filter(e => e.memClusters.thread).length;
+    const added = Object.values(addedThreads(store));
+    const sums = Object.keys(store.threadSummaries || {}).length;
+    const ctx = SillyTavern.getContext();
+    regroupKeepAdded = true;
+    const html = `<h3>Reset all storylines?</h3>
+        <p>This takes every memory out of its storyline (${withThread} ${withThread === 1 ? 'memory' : 'memories'}, including storylines you set by hand), deletes ${sums} storyline ${sums === 1 ? 'summary' : 'summaries'}, and clears which storylines are active. The memories themselves are kept.</p>
+        ${added.length ? `<label class="checkbox_label"><input type="checkbox" id="mc_regroup_added" checked> <span>Keep the storylines you added, empty (${added.map(t => escapeHtml(t.name)).join(', ')})</span></label>` : ''}
+        <p class="mc-warning"><i class="fa-solid fa-triangle-exclamation"></i> This can't be undone. Use "Rebuild from scratch" afterwards to have the memory model sort them again, or assign storylines yourself.</p>`;
+    const ok = await ctx.callGenericPopup(html, ctx.POPUP_TYPE.CONFIRM, '', { okButton: 'Reset', cancelButton: 'Cancel' });
+    if (!ok) return;
+    await Lore.mutateBook(store.bookName, (d) => {
+        for (const e of ourEntries(d)) { e.memClusters.thread = ''; delete e.memClusters.threadLocked; }
+    });
+    store.threadSummaries = {};
+    if (!(added.length && regroupKeepAdded)) store.threads = {};
+    for (const b of store.batches) b.activeThreads = [];
+    threadFilter = '';
+    await saveStore();
+    toastr.success(`Reset storylines: ${withThread} ${withThread === 1 ? 'memory' : 'memories'} cleared.`, TITLE, { timeOut: 4000 });
+    updateUI();
+}
+
+/** Add a storyline of your own (it can be empty until memories are put in it). */
+async function addStoryline(name, about) {
+    const store = getStore();
+    if (!store) return null;
+    const clean = String(name || '').trim().slice(0, 60);
+    if (!clean) return null;
+    const k = norm(clean);
+    const data = store.bookName && Lore.bookExists(store.bookName) ? await Lore.loadBook(store.bookName) : null;
+    const existing = collectThreads(ourEntries(data)).find(t => t.key === k);
+    const threads = addedThreads(store);
+    if (existing && (threads[k] || existing.list.length)) return { exists: existing.name };
+    threads[k] = { name: clean, about: String(about || '').trim().slice(0, 300), created: Date.now() };
+    await saveStore();
+    return { name: clean };
+}
+
+/** Remove a storyline: its memories lose it, and its summary and description go. */
+async function removeStoryline(key) {
+    const store = getStore();
+    if (!store) return;
+    const data = store.bookName && Lore.bookExists(store.bookName) ? await Lore.loadBook(store.bookName) : null;
+    const t = collectThreads(ourEntries(data)).find(x => x.key === key);
+    if (!t) return;
+    const ctx = SillyTavern.getContext();
+    if (t.list.length) {
+        const ok = await ctx.callGenericPopup(`<h3>Remove the storyline "${escapeHtml(t.name)}"?</h3><p>Its ${t.list.length} ${t.list.length === 1 ? 'memory keeps' : 'memories keep'} everything else but no longer ${t.list.length === 1 ? 'belongs' : 'belong'} to a storyline. Its summary is deleted.</p>`, ctx.POPUP_TYPE.CONFIRM, '', { okButton: 'Remove', cancelButton: 'Cancel' });
+        if (!ok) return;
+        await Lore.mutateBook(store.bookName, (d) => {
+            for (const e of ourEntries(d)) if (norm(e.memClusters.thread || '') === key) { e.memClusters.thread = ''; delete e.memClusters.threadLocked; }
+        });
+    }
+    delete addedThreads(store)[key];
+    if (store.threadSummaries) delete store.threadSummaries[key];
+    for (const b of store.batches) if (b.activeThreads?.length) b.activeThreads = b.activeThreads.filter(x => norm(x) !== key);
+    if (threadFilter === key) threadFilter = '';
+    await saveStore();
+    toastr.success(`Removed the storyline "${t.name}".`, TITLE, { timeOut: 3000 });
+    updateUI();
+}
+
+/** Save a summary you wrote or edited. */
+async function saveThreadSummary(key, text) {
+    const store = getStore();
+    if (!store) return;
+    const data = store.bookName && Lore.bookExists(store.bookName) ? await Lore.loadBook(store.bookName) : null;
+    const t = collectThreads(ourEntries(data)).find(x => x.key === key);
+    if (!t) return;
+    store.threadSummaries = store.threadSummaries || {};
+    const clean = String(text || '').trim();
+    if (!clean) delete store.threadSummaries[key];
+    else {
+        const prev = store.threadSummaries[key];
+        store.threadSummaries[key] = {
+            name: t.name,
+            text: clean,
+            // A summary you write yourself counts as up to date with the memories it was written against.
+            sig: prev && prev.text === clean ? prev.sig : threadSig(t.list),
+            count: t.list.length,
+            updated: Date.now(),
+            edited: true,
+        };
+    }
+    await saveStore();
+    toastr.success(clean ? `Saved the summary of "${t.name}".` : `Deleted the summary of "${t.name}".`, TITLE, { timeOut: 3000 });
 }
 
 /** After a whole-chat read finishes, offer to regroup. */
@@ -2457,7 +2619,12 @@ async function summarizeThread(key) {
     const s = getSettings();
     const data = await Lore.loadBook(store.bookName);
     const t = collectThreads(ourEntries(data)).find(x => x.key === key);
-    if (!t) { toastr.info('That storyline has no memories any more.', TITLE); return; }
+    if (!t || !t.list.length) { toastr.info('That storyline has no memories yet, so there is nothing to summarize.', TITLE); return; }
+    if (store.threadSummaries?.[key]?.edited) {
+        const ctx = SillyTavern.getContext();
+        const ok = await ctx.callGenericPopup(`<h3>Replace your summary?</h3><p>The summary of <b>${escapeHtml(t.name)}</b> was written or edited by you. Writing a new one from the memories replaces it.</p>`, ctx.POPUP_TYPE.CONFIRM, '', { okButton: 'Replace', cancelButton: 'Keep mine' });
+        if (!ok) return;
+    }
     await withJob(`Summarizing "${t.name}"…`, async () => {
         let list = t.list;
         if (list.length > TUNING.threadSummaryMax) {
@@ -2501,8 +2668,15 @@ async function renameThread(key) {
     for (const b of store.batches) if (b.activeThreads?.length) b.activeThreads = [...new Set(b.activeThreads.map(x => (norm(x) === key ? finalName : x)))];
     const sums = store.threadSummaries || {};
     if (sums[key]) {
-        if (!target) sums[norm(finalName)] = { ...sums[key], name: finalName };
+        if (!target || !sums[target.key]) sums[norm(finalName)] = { ...sums[key], name: finalName };
         delete sums[key];
+    }
+    const added = addedThreads(store);
+    if (added[key]) {
+        const nk = norm(finalName);
+        if (!added[nk]) added[nk] = { ...added[key], name: finalName };
+        else if (!added[nk].about && added[key].about) added[nk].about = added[key].about;
+        delete added[key];
     }
     if (threadFilter === key) threadFilter = norm(finalName);
     await saveStore();
@@ -2564,12 +2738,16 @@ async function assignThread(uids, name) {
 function renderThreads(data) {
     const box = $('#mc_threads');
     if (!box.length) return;
+    // Don't redraw under an open storyline form; it is redrawn when the form closes.
+    if (box.find('.mc-thread-form').length) return;
     const store = getStore();
-    const done = buildDone();
-    $('#mc_regroup').prop('disabled', !done).attr('title', done ? 'Let the memory model sort every memory into storylines' : 'Available once the whole chat has been read ("Update now")');
-    $('#mc_regroup_hint').toggle(!done);
-    if (!hasChat() || !data) { box.html('<small>No storylines yet.</small>'); refreshThreadFilter([]); return; }
-    const entries = ourEntries(data);
+    const entries = hasChat() && data ? ourEntries(data) : [];
+    const has = entries.length > 0;
+    $('#mc_regroup, #mc_rebuild_threads').prop('disabled', !has || running);
+    $('#mc_reset_threads').prop('disabled', !hasChat() || running);
+    $('#mc_thread_add').prop('disabled', !hasChat());
+    $('#mc_regroup_hint').toggle(!has);
+    if (!hasChat()) { box.html('<small>Open a chat to see its storylines.</small>'); refreshThreadFilter([]); return; }
     const threads = collectThreads(entries);
     refreshThreadFilter(threads);
     refreshDateList(entries);
@@ -2577,23 +2755,107 @@ function renderThreads(data) {
     const active = activeThreadSet();
     const sums = store.threadSummaries || {};
     const openKeys = new Set(box.find('details.mc-thread[open]').map((_, el) => el.dataset.key).get());
+    if (openThreadAfterRender) { openKeys.add(openThreadAfterRender); openThreadAfterRender = null; }
     box.html(threads.map(t => {
         const sum = sums[t.key];
-        const stale = sum && sum.sig !== threadSig(t.list);
-        return `<details class="mc-thread" data-key="${escapeHtml(t.key)}" ${openKeys.has(t.key) ? 'open' : ''}>
-            <summary><b>${escapeHtml(t.name)}</b>${active.has(Smart.normText(t.name).trim()) ? ' <small class="mc-active">active</small>' : ''} <small>· ${t.list.length} ${t.list.length === 1 ? 'memory' : 'memories'} · ${[...t.characters].map(escapeHtml).join(', ')}</small></summary>
+        const stale = sum && t.list.length && sum.sig !== threadSig(t.list);
+        const k = escapeHtml(t.key);
+        return `<details class="mc-thread" data-key="${k}" ${openKeys.has(t.key) ? 'open' : ''}>
+            <summary><b>${escapeHtml(t.name)}</b>${active.has(Smart.normText(t.name).trim()) ? ' <small class="mc-active">active</small>' : ''} <small>· ${t.list.length ? `${t.list.length} ${t.list.length === 1 ? 'memory' : 'memories'} · ${[...t.characters].map(escapeHtml).join(', ')}` : 'no memories yet'}${t.added ? ' · <i class="fa-solid fa-user-plus" title="added or described by you"></i>' : ''}</small></summary>
             <div class="mc-thread-body">
+                ${t.about ? `<div class="mc-thread-about"><small>${escapeHtml(t.about)}</small></div>` : ''}
                 ${sum ? `<div class="mc-thread-summary">${escapeHtml(sum.text).replace(/\n+/g, '<br>')}</div>
-                    <small>${stale ? '<i class="fa-solid fa-triangle-exclamation"></i> Out of date: its memories changed since this was written.' : `Written from ${sum.count} ${sum.count === 1 ? 'memory' : 'memories'}.`}</small>` : '<small>No summary yet.</small>'}
+                    <small>${sum.edited ? '<i class="fa-solid fa-user-pen"></i> Written or edited by you. ' : ''}${stale ? '<i class="fa-solid fa-triangle-exclamation"></i> Out of date: its memories changed since this was written.' : sum.edited ? '' : `Written from ${sum.count} ${sum.count === 1 ? 'memory' : 'memories'}.`}</small>`
+                    : `<small>${t.list.length ? 'No summary yet.' : 'Put memories in it with Select in the memory list, or regroup with AI: it is offered as a storyline to use.'}</small>`}
                 <div class="mc-buttons">
-                    <div class="menu_button mc-thread-sum" data-key="${escapeHtml(t.key)}" title="One request to the memory model"><i class="fa-solid fa-feather"></i> ${sum ? 'Update summary' : 'Write summary'}</div>
-                    <div class="menu_button mc-thread-show" data-key="${escapeHtml(t.key)}"><i class="fa-solid fa-filter"></i> Show memories</div>
-                    <div class="menu_button mc-thread-rename" data-key="${escapeHtml(t.key)}"><i class="fa-solid fa-i-cursor"></i> Rename / merge</div>
-                    ${sum ? `<div class="menu_button mc-thread-copy" data-key="${escapeHtml(t.key)}"><i class="fa-solid fa-copy"></i> Copy</div>` : ''}
+                    ${t.list.length ? `<div class="menu_button mc-thread-sum" data-key="${k}" title="One request to the memory model"><i class="fa-solid fa-feather"></i> ${sum ? 'Update summary' : 'Write summary'}</div>` : ''}
+                    <div class="menu_button mc-thread-edit" data-key="${k}" title="Edit the summary and description yourself"><i class="fa-solid fa-pen"></i> ${sum ? 'Edit' : 'Write it yourself'}</div>
+                    ${t.list.length ? `<div class="menu_button mc-thread-show" data-key="${k}"><i class="fa-solid fa-filter"></i> Show memories</div>` : ''}
+                    <div class="menu_button mc-thread-rename" data-key="${k}"><i class="fa-solid fa-i-cursor"></i> Rename / merge</div>
+                    ${sum ? `<div class="menu_button mc-thread-copy" data-key="${k}"><i class="fa-solid fa-copy"></i> Copy</div>` : ''}
+                    <div class="menu_button mc-thread-remove" data-key="${k}" title="Take its memories out of it and remove it"><i class="fa-solid fa-trash-can"></i> Remove</div>
                 </div>
             </div>
         </details>`;
     }).join('') + (none ? `<small>${none} ${none === 1 ? 'memory has' : 'memories have'} no storyline. <span class="mc-link mc-thread-show" data-key="${NO_THREAD}">Show ${none === 1 ? 'it' : 'them'}</span></small>` : '') || '<small>No storylines yet.</small>');
+}
+
+let openThreadAfterRender = null;
+
+function closeThreadForm() {
+    $('#mc_threads .mc-thread-form').remove();
+    $('#mc_threads .mc-editing').removeClass('mc-editing').show();
+}
+
+function wireThreadForm(form, onSave) {
+    form.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeThreadForm(); updateUI(); }
+        else if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); ev.stopPropagation(); onSave(); }
+    });
+    $(form).find('.mc-thread-save').on('click', (ev) => { ev.preventDefault(); onSave(); });
+    $(form).find('.mc-thread-cancel').on('click', (ev) => { ev.preventDefault(); closeThreadForm(); updateUI(); });
+    $(form).find('input, textarea').first().trigger('focus');
+    form.scrollIntoView({ block: 'nearest' });
+}
+
+function openAddThread() {
+    if (!hasChat()) return;
+    closeThreadForm();
+    $('#mc_threads').prepend(`<div class="mc-thread-form mc-edit-form">
+        <small><b>New storyline</b></small>
+        <label><small>Name</small><input type="text" class="text_pole mc-thread-name" maxlength="60" placeholder="e.g. The Silver Key"></label>
+        <label title="Optional. Shown to the memory model when it regroups, so it knows what belongs here."><small>What it's about (optional)</small>
+            <textarea class="text_pole mc-thread-about" rows="2" maxlength="300" placeholder="e.g. Who stole the key from the vault, and why"></textarea></label>
+        ${formButtons('Add')}</div>`);
+    const form = $('#mc_threads .mc-thread-form')[0];
+    $(form).find('.mc-edit-save').addClass('mc-thread-save').removeClass('mc-edit-save');
+    $(form).find('.mc-edit-cancel').addClass('mc-thread-cancel').removeClass('mc-edit-cancel');
+    wireThreadForm(form, async () => {
+        const name = String($(form).find('.mc-thread-name').val() || '').trim();
+        if (!name) { toastr.info('Give the storyline a name.', TITLE); return; }
+        const r = await addStoryline(name, $(form).find('.mc-thread-about').val());
+        if (r?.exists) { toastr.info(`There is already a storyline called "${r.exists}".`, TITLE); return; }
+        if (!r) return;
+        closeThreadForm();
+        openThreadAfterRender = norm(r.name);
+        toastr.success(`Added the storyline "${r.name}".`, TITLE, { timeOut: 3000 });
+        updateUI();
+    });
+}
+
+async function openEditThread(key, anchor) {
+    const store = getStore();
+    if (!store) return;
+    closeThreadForm();
+    const data = store.bookName && Lore.bookExists(store.bookName) ? await Lore.loadBook(store.bookName) : null;
+    const t = collectThreads(ourEntries(data)).find(x => x.key === key);
+    if (!t) return;
+    const sum = store.threadSummaries?.[key];
+    const body = $(anchor).closest('.mc-thread-body');
+    body.addClass('mc-editing').hide().after(`<div class="mc-thread-form mc-edit-form" data-key="${escapeHtml(key)}">
+        <label title="Optional. Shown to the memory model when it regroups."><small>What it's about (optional)</small>
+            <textarea class="text_pole mc-thread-about" rows="2" maxlength="300">${escapeHtml(t.about || '')}</textarea></label>
+        <label><small>Summary of ${escapeHtml(t.name)}</small>
+            <textarea class="text_pole mc-thread-text" rows="8" placeholder="Write what happened in this storyline, in order.">${escapeHtml(sum?.text || '')}</textarea></label>
+        <small class="mc-hint">Leave the summary empty to delete it.</small>
+        ${formButtons()}</div>`);
+    const form = body.next('.mc-thread-form')[0];
+    $(form).find('.mc-edit-save').addClass('mc-thread-save').removeClass('mc-edit-save');
+    $(form).find('.mc-edit-cancel').addClass('mc-thread-cancel').removeClass('mc-edit-cancel');
+    $(form).find('.mc-thread-text').trigger('focus');
+    wireThreadForm(form, async () => {
+        const about = String($(form).find('.mc-thread-about').val() || '').trim().slice(0, 300);
+        const text = String($(form).find('.mc-thread-text').val() || '');
+        const added = addedThreads(store);
+        if (about !== (t.about || '')) {
+            if (about || added[key]) added[key] = { ...(added[key] || { created: Date.now() }), name: t.name, about };
+            await saveStore();
+        }
+        if (text.trim() !== (sum?.text || '')) await saveThreadSummary(key, text);
+        closeThreadForm();
+        openThreadAfterRender = key;
+        updateUI();
+    });
 }
 
 function refreshThreadFilter(threads) {
@@ -2896,6 +3158,12 @@ function bindUI() {
 
     // Storylines
     $('#mc_regroup').on('click', () => regroupStorylines());
+    $('#mc_rebuild_threads').on('click', () => regroupStorylines({ fromScratch: true }));
+    $('#mc_reset_threads').on('click', () => resetStorylines());
+    $('#mc_thread_add').on('click', () => openAddThread());
+    $(document).on('change', '#mc_regroup_added', function () { regroupKeepAdded = this.checked; });
+    $(document).on('click', '#mc_threads .mc-thread-edit', function (ev) { ev.preventDefault(); openEditThread(this.dataset.key, this); });
+    $(document).on('click', '#mc_threads .mc-thread-remove', function (ev) { ev.preventDefault(); removeStoryline(this.dataset.key); });
     $(document).on('change', '#mc_regroup_keep', function () { regroupKeepManual = this.checked; });
     $(document).on('click', '#mc_threads .mc-thread-sum', function (ev) { ev.preventDefault(); summarizeThread(this.dataset.key); });
     $(document).on('click', '#mc_threads .mc-thread-rename', function (ev) { ev.preventDefault(); renameThread(this.dataset.key); });
