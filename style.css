@@ -195,6 +195,8 @@ pre.mc-preview {
 
 .memory-clusters-settings .mc-add {
     display: inline-flex;
+    width: auto;
+    white-space: nowrap;
     gap: 6px;
     margin: 4px 0 6px;
     font-size: 0.9em;
@@ -203,3 +205,31 @@ pre.mc-preview {
 
 .memory-clusters-settings .mc-edit-form select { width: 100%; }
 .memory-clusters-settings .mc-hint { opacity: 0.7; }
+
+.memory-clusters-settings .mc-thread-filter { width: auto; max-width: 14em; margin: 0; }
+.memory-clusters-settings .mc-on { outline: 1px solid var(--SmartThemeQuoteColor, #888); }
+
+.memory-clusters-settings .mc-assign-bar {
+    margin: 4px 0;
+    padding: 6px;
+    border: 1px solid var(--SmartThemeBorderColor, #555);
+    border-radius: 6px;
+}
+
+.memory-clusters-settings .mc-assign-row { display: flex; gap: 6px; align-items: center; margin: 4px 0; flex-wrap: wrap; }
+.memory-clusters-settings .mc-assign-row input { flex: 1; min-width: 10em; margin: 0; }
+.memory-clusters-settings .menu_button.disabled { opacity: 0.4; }
+.memory-clusters-settings details.mc-char li .mc-pick { flex: 0 0 auto; margin: 0; }
+.memory-clusters-settings details.mc-char li.mc-picked { background: var(--black30a, rgba(0, 0, 0, 0.3)); }
+
+.memory-clusters-settings details.mc-thread { margin: 4px 0; }
+.memory-clusters-settings details.mc-thread summary { cursor: pointer; }
+.memory-clusters-settings .mc-thread-body { padding: 4px 0 6px 12px; }
+.memory-clusters-settings .mc-thread-summary {
+    margin: 4px 0;
+    padding: 6px 8px;
+    border-left: 3px solid var(--SmartThemeQuoteColor, #888);
+    white-space: normal;
+    line-height: 1.45;
+}
+.memory-clusters-settings .mc-active { color: var(--SmartThemeQuoteColor, #e0b030); }

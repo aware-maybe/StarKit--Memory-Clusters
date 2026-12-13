@@ -26,10 +26,38 @@
                 <summary>Memories in this chat</summary>
                 <div class="mc-buttons">
                     <button id="mc_add" class="menu_button" title="Write a memory for any character in this chat yourself"><i class="fa-solid fa-plus"></i> Add a memory</button>
+                    <button id="mc_select_toggle" class="menu_button" title="Tick memories to put them in a storyline together"><i class="fa-regular fa-square-check"></i> Select</button>
+                    <select id="mc_thread_filter" class="text_pole mc-thread-filter" title="Show only the memories of one storyline"></select>
+                </div>
+                <div id="mc_assign_bar" class="mc-assign-bar" style="display:none">
+                    <div><b id="mc_selected_count">0</b> selected · <span class="mc-link" id="mc_select_all">select all shown</span> · <span class="mc-link" id="mc_select_none">none</span></div>
+                    <div class="mc-assign-row">
+                        <input id="mc_assign_name" class="text_pole" type="text" list="mc_thread_names" maxlength="60" placeholder="Storyline (pick one or type a new name)">
+                        <datalist id="mc_thread_names"></datalist>
+                        <div id="mc_assign_go" class="menu_button" title="Put the selected memories in this storyline"><i class="fa-solid fa-tag"></i> Assign</div>
+                        <div id="mc_assign_clear" class="menu_button" title="Take the selected memories out of their storyline"><i class="fa-solid fa-tag"></i><i class="fa-solid fa-xmark"></i> Remove</div>
+                    </div>
+                    <small>Storylines you set here (or in the editor) are kept when you regroup with AI.</small>
                 </div>
                 <small>Memories are listed in story order. Use the arrows or drag the grip to move one; <i class="fa-solid fa-pen"></i> edits, <i class="fa-solid fa-trash-can"></i> deletes.</small>
                 <div id="mc_browser" class="mc-browser"></div>
                 <label class="checkbox_label"><input type="checkbox" data-setting="confirmDelete"> <span>Ask before deleting a memory</span></label>
+            </details>
+
+            <!-- ─── Storylines ─── -->
+            <details class="mc-section">
+                <summary>Storylines</summary>
+                <div class="mc-buttons">
+                    <button id="mc_regroup" class="menu_button" disabled><i class="fa-solid fa-wand-magic-sparkles"></i> Regroup with AI</button>
+                </div>
+                <small id="mc_regroup_hint">Regrouping is available once the whole chat has been read. Use "Update now" (or "Rebuild") first.</small>
+                <div id="mc_threads" class="mc-threads"></div>
+                <small>Storylines are listed in the order they first come up. A summary is written from every character's memories of that storyline, in story order. Summaries are for you to read: they are not sent to the characters, since that would tell each of them what only the others know.</small>
+                <label class="checkbox_label"><input type="checkbox" data-setting="offerRegroup"> <span>Offer to regroup when a whole chat has been read</span></label>
+                <div class="mc-row">
+                    <div><label>Summary length (words)</label><input class="text_pole" type="number" min="50" max="1500" data-setting="threadSummaryWords"></div>
+                    <div><label>Memories per regroup request</label><input class="text_pole" type="number" min="10" max="200" data-setting="regroupChunk"></div>
+                </div>
             </details>
 
             <!-- ─── Update frequency ─── -->
@@ -283,6 +311,14 @@
                 <label>Overview prompt <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="digestPrompt" title="Reset"></i></label>
                 <textarea class="text_pole textarea_compact" rows="8" data-setting="digestPrompt"></textarea>
                 <small><code>{{character}}</code>, <code>{{previous}}</code>, <code>{{memories}}</code>, <code>{{words}}</code>. The reply is used as plain text.</small>
+
+                <label>Storyline regroup prompt <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="regroupPrompt" title="Reset"></i></label>
+                <textarea class="text_pole textarea_compact" rows="8" data-setting="regroupPrompt"></textarea>
+                <small><code>{{memories}}</code>, <code>{{known}}</code> (storylines to keep), <code>{{current}}</code> (names in use), <code>{{misc}}</code>. The reply must be JSON: <code>{"assign":{"1":"name"}}</code>.</small>
+
+                <label>Storyline summary prompt <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="threadSummaryPrompt" title="Reset"></i></label>
+                <textarea class="text_pole textarea_compact" rows="8" data-setting="threadSummaryPrompt"></textarea>
+                <small><code>{{storyline}}</code>, <code>{{memories}}</code>, <code>{{words}}</code>. The reply is used as plain text.</small>
 
                 <label class="checkbox_label"><input type="checkbox" data-setting="debug"> <span>Debug logging (browser console)</span></label>
             </details>
