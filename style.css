@@ -16,6 +16,15 @@
     margin-top: 4px;
 }
 
+/* a heading inside a section, such as one recall method's own settings */
+.memory-clusters-settings .mc-subhead {
+    margin-top: 12px;
+    padding-top: 8px;
+    border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, .2));
+    font-weight: bold;
+}
+.memory-clusters-settings .mc-method > small:first-child { margin-top: 6px; }
+
 .memory-clusters-settings small {
     display: block;
     opacity: 0.75;
@@ -436,6 +445,13 @@ body.smc-space-age-panels .memory-clusters-settings small,
 body.smc-space-age-panels .memory-clusters-settings .mc-hint { color: var(--sa-muted); opacity: 1; }
 body.smc-space-age-panels .memory-clusters-settings b { color: var(--sa-ink); }
 
+body.smc-space-age-panels .memory-clusters-settings .mc-subhead {
+    border-top: 1px dashed var(--sa-line);
+    color: var(--sa-orange);
+    font-family: var(--sa-display);
+    font-weight: 400;
+    font-size: 1.02em;
+}
 /* labels above fields: small gold capitals */
 body.smc-space-age-panels .memory-clusters-settings label:not(.checkbox_label) {
     color: var(--sa-gold);
@@ -466,13 +482,13 @@ body.smc-space-age-panels .memory-clusters-settings :is(select, .text_pole, text
     border-radius: 10px;
 }
 body.smc-space-age-panels .memory-clusters-settings :is(select, .text_pole, textarea):focus { border-color: var(--sa-orange); outline: none; }
-body.smc-space-age-panels .memory-clusters-settings select {
+body.smc-space-age-panels .memory-clusters-settings :is(select, select.text_pole) {
     padding-right: 28px;
     background: var(--sa-surface-2) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f2b636' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center / 12px 12px;
     -webkit-appearance: none;
     appearance: none;
 }
-body.smc-arcade-panels .memory-clusters-settings select {
+body.smc-arcade-panels .memory-clusters-settings :is(select, select.text_pole) {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2339f5d0' stroke-width='3' stroke-linecap='square'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 body.smc-space-age-panels .memory-clusters-settings input[type="checkbox"] { accent-color: var(--sa-orange); }
@@ -740,6 +756,13 @@ body.smc-arcade-panels .memory-clusters-settings details.mc-section[open] > summ
     background: linear-gradient(#ffe14d 0 0) left calc(100% - 8px) / 46px 2px no-repeat,
                 linear-gradient(#ff4fd8 0 0) 52px calc(100% - 8px) / 26px 2px no-repeat,
                 linear-gradient(#39f5d0 0 0) 84px calc(100% - 8px) / 14px 2px no-repeat;
+}
+body.smc-arcade-panels .memory-clusters-settings .mc-subhead {
+    border-top: 2px dotted #ff4fd8;
+    color: #39f5d0;
+    font-family: "Starkit Silkscreen", var(--sa-display);
+    text-transform: uppercase;
+    letter-spacing: .05em;
 }
 body.smc-arcade-panels .memory-clusters-settings .mc-date { color: #0b0620; }
 body.smc-arcade-panels .memory-clusters-settings details.mc-char li.mc-picked,

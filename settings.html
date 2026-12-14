@@ -22,6 +22,133 @@
                 <button id="mc_rebuild" class="menu_button" title="Delete this chat's memories and read the whole chat again"><i class="fa-solid fa-rotate"></i> Rebuild</button>
             </div>
 
+            <!-- ─── Recall method ─── -->
+            <details class="mc-section mc-recall-method">
+                <summary>Recall method</summary>
+                <label>Recall method</label>
+                <select class="text_pole" data-setting="activation">
+                    <option value="vector">Vector</option>
+                    <option value="smart">Smart</option>
+                    <option value="keyword">Keyword</option>
+                </select>
+                <small>How memories get back into the prompt when a character replies. Only the settings for the method you pick are shown below.</small>
+
+                <div class="mc-only-vector mc-method">
+                    <small><b>Vector:</b> each memory is turned into an embedding, and the ones closest in meaning to the latest messages are recalled. It needs an embedding source, and the memories' lorebook entries are switched off for World Info so this extension recalls them instead.</small>
+                    <div class="mc-subhead">Embeddings</div>
+                    <label>Embedding source</label>
+                    <select class="text_pole" data-setting="vecSource">
+                        <option value="st_transformers">SillyTavern local (Transformers, no setup)</option>
+                        <option value="st_vectors">SillyTavern Vector Storage's source</option>
+                        <option value="ollama">Ollama</option>
+                        <option value="openai">OpenAI-compatible</option>
+                    </select>
+                    <div class="mc-vec-block" data-source="st_transformers"><small>Runs on the SillyTavern server. The model downloads on first use.</small></div>
+                    <div class="mc-vec-block" data-source="st_vectors"><small>Uses the source, model and API key set in Extensions → Vector Storage.</small></div>
+                    <div class="mc-vec-block" data-source="ollama">
+                        <label>Ollama URL</label><input class="text_pole" type="text" data-setting="vecOllamaUrl">
+                        <label>Embedding model</label><input class="text_pole" type="text" data-setting="vecOllamaModel" placeholder="nomic-embed-text">
+                    </div>
+                    <div class="mc-vec-block" data-source="openai">
+                        <label>Endpoint URL</label><input class="text_pole" type="text" data-setting="vecOpenaiUrl" placeholder="https://api.openai.com/v1">
+                        <label>API key</label><input class="text_pole" type="password" data-setting="vecOpenaiKey" autocomplete="off">
+                        <label>Embedding model</label><input class="text_pole" type="text" data-setting="vecOpenaiModel" placeholder="text-embedding-3-small">
+                    </div>
+                    <label>Minimum similarity</label>
+                    <input class="text_pole" type="number" min="0" max="1" step="0.05" data-setting="vecThreshold">
+                    <div class="mc-buttons">
+                        <button id="mc_test_vec" class="menu_button"><i class="fa-solid fa-vial"></i> Test embeddings</button>
+                        <button id="mc_reindex" class="menu_button"><i class="fa-solid fa-diagram-project"></i> Re-vectorize</button>
+                        <button id="mc_clear_vec_cache" class="menu_button" title="Only affects Ollama / OpenAI-compatible sources"><i class="fa-solid fa-broom"></i> Clear cache</button>
+                    </div>
+                </div>
+
+                <div class="mc-only-smart mc-method">
+                    <small><b>Smart:</b> memories are scored on names, keywords, storylines, importance and recency. It runs in the browser with no embedding model and no extra requests, and the memories' lorebook entries are switched off for World Info so this extension recalls them instead.</small>
+                    <div class="mc-subhead">Scoring</div>
+                    <small>Each memory gets a score from these parts, each between 0 and 1, multiplied by its weight. Set a weight to 0 to ignore that part.</small>
+                    <div class="mc-grid">
+                        <div><label title="BM25 text match between the memory (with its keywords and synonyms) and the recent messages">Word match</label><input class="text_pole" type="number" min="0" max="5" step="0.1" data-setting="smartWeightRelevance"></div>
+                        <div><label title="People, places and things from the memory, matched by name or alias in the recent messages">Names in the scene</label><input class="text_pole" type="number" min="0" max="5" step="0.1" data-setting="smartWeightEntities"></div>
+                        <div><label title="The memory belongs to a storyline active in the latest batches">Active storyline</label><input class="text_pole" type="number" min="0" max="5" step="0.1" data-setting="smartWeightThread"></div>
+                        <div><label title="1-10, rated by the memory model when the memory was written">Importance</label><input class="text_pole" type="number" min="0" max="5" step="0.1" data-setting="smartWeightImportance"></div>
+                        <div><label title="Newer memories score higher">Recency</label><input class="text_pole" type="number" min="0" max="5" step="0.1" data-setting="smartWeightRecency"></div>
+                        <div><label title="After this many newer memories, the recency bonus is half">Recency half-life</label><input class="text_pole" type="number" min="1" max="1000" data-setting="smartHalfLife"></div>
+                        <div><label title="Storylines from this many of the latest batches count as active">Storyline window (batches)</label><input class="text_pole" type="number" min="1" max="20" data-setting="threadWindow"></div>
+                    </div>
+                    <small>The active storylines are shown in the status box at the top. Memories written before this mode existed have no storyline or importance; they score on word match, names and recency.</small>
+                </div>
+
+                <div class="mc-only-recall mc-method">
+                    <div class="mc-subhead">What gets recalled</div>
+                    <div class="mc-grid">
+                        <div><label>Memories recalled</label><input class="text_pole" type="number" min="1" max="100" data-setting="vecTopK"></div>
+                        <div><label>Messages used as the query</label><input class="text_pole" type="number" min="1" max="20" data-setting="vecQueryMessages"></div>
+                        <div><label>Newest always included</label><input class="text_pole" type="number" min="0" max="50" data-setting="vecRecentAlways"></div>
+                        <div><label>Side character memories</label><input class="text_pole" type="number" min="1" max="50" data-setting="vecNpcTopK"></div>
+                    </div>
+                    <label class="checkbox_label"><input type="checkbox" data-setting="vecIncludeNpcs"> <span>Add side characters' memories when they're mentioned</span></label>
+
+                    <label>Always include memories rated at least (importance 1-10, 0 = off)</label>
+                    <div class="mc-grid">
+                        <div><input class="text_pole" type="number" min="0" max="10" data-setting="alwaysImportance"></div>
+                        <div><label>at most</label><input class="text_pole" type="number" min="0" max="30" data-setting="alwaysMax"></div>
+                    </div>
+                    <small>So a character never forgets a betrayal or a deep secret just because nobody mentioned it this turn.</small>
+
+                    <label class="checkbox_label"><input type="checkbox" data-setting="digestEnabled"> <span>Keep an overview for each character</span></label>
+                    <small>A short summary of everything the character knows, sent with every recall. Rewriting it takes one request to the memory model each time.</small>
+                    <div class="mc-grid">
+                        <div><label>Start after N memories</label><input class="text_pole" type="number" min="1" max="500" data-setting="digestMinMemories"></div>
+                        <div><label>Rewrite after N new</label><input class="text_pole" type="number" min="1" max="500" data-setting="digestEvery"></div>
+                        <div><label>Length (words)</label><input class="text_pole" type="number" min="50" max="1000" data-setting="digestWords"></div>
+                    </div>
+
+                    <label>Injection position</label>
+                    <select class="text_pole" data-setting="injectPosition">
+                        <option value="in_chat">In chat at depth</option>
+                        <option value="chat_top">Top of chat history</option>
+                        <option value="after_main">After the main prompt / story string</option>
+                        <option value="before_main">Before the main prompt</option>
+                    </select>
+                    <div class="mc-grid">
+                        <div id="mc_inject_depth_row"><label>Depth</label><input class="text_pole" type="number" min="0" max="100" data-setting="injectDepth"></div>
+                        <div><label>Role</label>
+                            <select class="text_pole" data-setting="injectRole">
+                                <option value="system">System</option><option value="user">User</option><option value="assistant">Assistant</option>
+                            </select>
+                        </div>
+                    </div>
+                    <label>Injection template <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="injectTemplate" title="Reset"></i></label>
+                    <textarea class="text_pole textarea_compact" rows="4" data-setting="injectTemplate"></textarea>
+                    <small><code>{{character}}</code>, <code>{{digest}}</code>, <code>{{memories}}</code></small>
+                </div>
+
+                <div class="mc-only-keyword mc-method">
+                    <small><b>Keyword:</b> SillyTavern's World Info activates the lorebook entries by keyword. Card characters' entries carry a character filter, so only the character speaking gets them. Side characters' entries activate when their name is mentioned.</small>
+                    <div class="mc-subhead">World Info entries</div>
+                    <label class="checkbox_label"><input type="checkbox" data-setting="cardConstant"> <span>Card characters' memories always active</span></label>
+                    <label class="checkbox_label"><input type="checkbox" data-setting="markVectorized"> <span>Mark entries for SillyTavern's Vector Storage</span></label>
+
+                    <label>Entry position</label>
+                    <select class="text_pole" data-setting="wiPosition" data-type="number">
+                        <option value="0">Before character definitions</option>
+                        <option value="1">After character definitions</option>
+                        <option value="4">In chat at depth</option>
+                    </select>
+                    <div id="mc_wi_depth_row" class="mc-grid">
+                        <div><label>Depth</label><input class="text_pole" type="number" min="0" max="1000" data-setting="wiDepth"></div>
+                        <div><label>Role</label>
+                            <select class="text_pole" data-setting="wiRole" data-type="number">
+                                <option value="0">System</option><option value="1">User</option><option value="2">Assistant</option>
+                            </select>
+                        </div>
+                    </div>
+                    <label>Order</label>
+                    <input class="text_pole" type="number" min="0" max="1000" data-setting="wiOrder">
+                </div>
+            </details>
+
             <details class="mc-section">
                 <summary>Memories in this chat</summary>
                 <div class="mc-buttons">
@@ -158,41 +285,9 @@
                 </div>
                 <small>The lorebook is bound to the chat as its chat lorebook. If the chat already has one, memories are added to it.</small>
 
-                <label>Recall</label>
-                <select class="text_pole" data-setting="activation">
-                    <option value="vector">Vector: rank memories with embeddings</option>
-                    <option value="smart">Smart: names, keywords, storylines and importance (no embeddings)</option>
-                    <option value="keyword">Keyword: World Info activates entries by keyword</option>
-                </select>
-                <small class="mc-only-recall">Entries stay in the lorebook but are switched off for World Info; this extension recalls them instead.</small>
-                <small class="mc-only-smart">Runs in the browser with no embedding model and no extra requests. Tune it under Smart recall.</small>
-                <small class="mc-only-keyword">Card characters' entries carry a character filter, so only the character speaking gets them. Side characters' entries activate when their name is mentioned.</small>
-
                 <label>Entry text</label>
                 <input class="text_pole" type="text" data-setting="entryTemplate">
                 <small><code>{{character}}</code>, <code>{{memory}}</code>, <code>{{date}}</code> (the in-story date; if the template leaves it out, a dated memory is written as <code>[date] memory</code>)</small>
-
-                <div class="mc-only-keyword">
-                    <label class="checkbox_label"><input type="checkbox" data-setting="cardConstant"> <span>Card characters' memories always active</span></label>
-                    <label class="checkbox_label"><input type="checkbox" data-setting="markVectorized"> <span>Mark entries for SillyTavern's Vector Storage</span></label>
-                </div>
-
-                <label>Entry position</label>
-                <select class="text_pole" data-setting="wiPosition" data-type="number">
-                    <option value="0">Before character definitions</option>
-                    <option value="1">After character definitions</option>
-                    <option value="4">In chat at depth</option>
-                </select>
-                <div id="mc_wi_depth_row" class="mc-grid">
-                    <div><label>Depth</label><input class="text_pole" type="number" min="0" max="1000" data-setting="wiDepth"></div>
-                    <div><label>Role</label>
-                        <select class="text_pole" data-setting="wiRole" data-type="number">
-                            <option value="0">System</option><option value="1">User</option><option value="2">Assistant</option>
-                        </select>
-                    </div>
-                </div>
-                <label>Order</label>
-                <input class="text_pole" type="number" min="0" max="1000" data-setting="wiOrder">
 
                 <label class="checkbox_label"><input type="checkbox" data-setting="consolidate"> <span>Merge old memories when a character has many</span></label>
                 <div class="mc-grid">
@@ -207,98 +302,6 @@
                 <small><b>No time skipped:</b> memories from different dates can be merged only when the story goes straight from one date to the next. A jump such as Day 2 to Day 9, another date in the chat between them, or a change between dated and undated memories keeps them apart. Each merged memory is dated from the memories it combines, such as "Day 1 – Day 2".</small>
                 <small><b>Same date only:</b> only memories with exactly the same date are merged, and undated ones only with each other. Nothing is ever blurred together, but when most memories have different dates, little gets merged and the lorebook keeps growing.</small>
                 <small>Merged entries remember what they came from, so undoing messages still restores the right memories.</small>
-            </details>
-
-            <!-- ─── Recall ─── -->
-            <details class="mc-section mc-only-recall">
-                <summary>Recall</summary>
-                <div class="mc-grid">
-                    <div><label>Memories recalled</label><input class="text_pole" type="number" min="1" max="100" data-setting="vecTopK"></div>
-                    <div><label>Messages used as the query</label><input class="text_pole" type="number" min="1" max="20" data-setting="vecQueryMessages"></div>
-                    <div><label>Newest always included</label><input class="text_pole" type="number" min="0" max="50" data-setting="vecRecentAlways"></div>
-                    <div><label>Side character memories</label><input class="text_pole" type="number" min="1" max="50" data-setting="vecNpcTopK"></div>
-                </div>
-                <label class="checkbox_label"><input type="checkbox" data-setting="vecIncludeNpcs"> <span>Add side characters' memories when they're mentioned</span></label>
-
-                <label>Always include memories rated at least (importance 1-10, 0 = off)</label>
-                <div class="mc-grid">
-                    <div><input class="text_pole" type="number" min="0" max="10" data-setting="alwaysImportance"></div>
-                    <div><label>at most</label><input class="text_pole" type="number" min="0" max="30" data-setting="alwaysMax"></div>
-                </div>
-                <small>So a character never forgets a betrayal or a deep secret just because nobody mentioned it this turn.</small>
-
-                <label class="checkbox_label"><input type="checkbox" data-setting="digestEnabled"> <span>Keep an overview for each character</span></label>
-                <small>A short summary of everything the character knows, sent with every recall. Rewriting it takes one request to the memory model each time.</small>
-                <div class="mc-grid">
-                    <div><label>Start after N memories</label><input class="text_pole" type="number" min="1" max="500" data-setting="digestMinMemories"></div>
-                    <div><label>Rewrite after N new</label><input class="text_pole" type="number" min="1" max="500" data-setting="digestEvery"></div>
-                    <div><label>Length (words)</label><input class="text_pole" type="number" min="50" max="1000" data-setting="digestWords"></div>
-                </div>
-
-                <label>Injection position</label>
-                <select class="text_pole" data-setting="injectPosition">
-                    <option value="in_chat">In chat at depth</option>
-                    <option value="chat_top">Top of chat history</option>
-                    <option value="after_main">After the main prompt / story string</option>
-                    <option value="before_main">Before the main prompt</option>
-                </select>
-                <div class="mc-grid">
-                    <div id="mc_inject_depth_row"><label>Depth</label><input class="text_pole" type="number" min="0" max="100" data-setting="injectDepth"></div>
-                    <div><label>Role</label>
-                        <select class="text_pole" data-setting="injectRole">
-                            <option value="system">System</option><option value="user">User</option><option value="assistant">Assistant</option>
-                        </select>
-                    </div>
-                </div>
-                <label>Injection template <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="injectTemplate" title="Reset"></i></label>
-                <textarea class="text_pole textarea_compact" rows="4" data-setting="injectTemplate"></textarea>
-                <small><code>{{character}}</code>, <code>{{digest}}</code>, <code>{{memories}}</code></small>
-            </details>
-
-            <!-- ─── Smart recall ─── -->
-            <details class="mc-section mc-only-smart">
-                <summary>Smart recall</summary>
-                <small>Each memory gets a score from these parts, each between 0 and 1, multiplied by its weight. Set a weight to 0 to ignore that part.</small>
-                <div class="mc-grid">
-                    <div><label title="BM25 text match between the memory (with its keywords and synonyms) and the recent messages">Word match</label><input class="text_pole" type="number" min="0" max="5" step="0.1" data-setting="smartWeightRelevance"></div>
-                    <div><label title="People, places and things from the memory, matched by name or alias in the recent messages">Names in the scene</label><input class="text_pole" type="number" min="0" max="5" step="0.1" data-setting="smartWeightEntities"></div>
-                    <div><label title="The memory belongs to a storyline active in the latest batches">Active storyline</label><input class="text_pole" type="number" min="0" max="5" step="0.1" data-setting="smartWeightThread"></div>
-                    <div><label title="1-10, rated by the memory model when the memory was written">Importance</label><input class="text_pole" type="number" min="0" max="5" step="0.1" data-setting="smartWeightImportance"></div>
-                    <div><label title="Newer memories score higher">Recency</label><input class="text_pole" type="number" min="0" max="5" step="0.1" data-setting="smartWeightRecency"></div>
-                    <div><label title="After this many newer memories, the recency bonus is half">Recency half-life</label><input class="text_pole" type="number" min="1" max="1000" data-setting="smartHalfLife"></div>
-                    <div><label title="Storylines from this many of the latest batches count as active">Storyline window (batches)</label><input class="text_pole" type="number" min="1" max="20" data-setting="threadWindow"></div>
-                </div>
-                <small>The active storylines are shown in the status box at the top. Memories written before this mode existed have no storyline or importance; they score on word match, names and recency.</small>
-            </details>
-
-            <!-- ─── Vectorization ─── -->
-            <details class="mc-section mc-only-vector">
-                <summary>Vectorization</summary>
-                <label>Embedding source</label>
-                <select class="text_pole" data-setting="vecSource">
-                    <option value="st_transformers">SillyTavern local (Transformers, no setup)</option>
-                    <option value="st_vectors">SillyTavern Vector Storage's source</option>
-                    <option value="ollama">Ollama</option>
-                    <option value="openai">OpenAI-compatible</option>
-                </select>
-                <div class="mc-vec-block" data-source="st_transformers"><small>Runs on the SillyTavern server. The model downloads on first use.</small></div>
-                <div class="mc-vec-block" data-source="st_vectors"><small>Uses the source, model and API key set in Extensions → Vector Storage.</small></div>
-                <div class="mc-vec-block" data-source="ollama">
-                    <label>Ollama URL</label><input class="text_pole" type="text" data-setting="vecOllamaUrl">
-                    <label>Embedding model</label><input class="text_pole" type="text" data-setting="vecOllamaModel" placeholder="nomic-embed-text">
-                </div>
-                <div class="mc-vec-block" data-source="openai">
-                    <label>Endpoint URL</label><input class="text_pole" type="text" data-setting="vecOpenaiUrl" placeholder="https://api.openai.com/v1">
-                    <label>API key</label><input class="text_pole" type="password" data-setting="vecOpenaiKey" autocomplete="off">
-                    <label>Embedding model</label><input class="text_pole" type="text" data-setting="vecOpenaiModel" placeholder="text-embedding-3-small">
-                </div>
-                <label>Minimum similarity</label>
-                <input class="text_pole" type="number" min="0" max="1" step="0.05" data-setting="vecThreshold">
-                <div class="mc-buttons">
-                    <button id="mc_test_vec" class="menu_button"><i class="fa-solid fa-vial"></i> Test embeddings</button>
-                    <button id="mc_reindex" class="menu_button"><i class="fa-solid fa-diagram-project"></i> Re-vectorize</button>
-                    <button id="mc_clear_vec_cache" class="menu_button" title="Only affects Ollama / OpenAI-compatible sources"><i class="fa-solid fa-broom"></i> Clear cache</button>
-                </div>
             </details>
 
             <!-- ─── Connection ─── -->

@@ -86,17 +86,21 @@ The settings appear under Extensions as **Memory Clusters**.
 
 ## Settings
 
+**Recall method.** This is the first section in the settings. Its one dropdown picks Vector, Smart or Keyword, and only the settings for the method you pick are shown under it.
+
+With Vector, you choose the embedding source. "SillyTavern local (Transformers)" runs on the SillyTavern server with no setup; the model downloads on first use. "SillyTavern Vector Storage's source" uses whatever source, model and key you set up in SillyTavern's Vector Storage extension (OpenAI, Cohere, Ollama, llama.cpp, and the others it supports, except the ones that embed in the browser). "Ollama" and "OpenAI-compatible" call an embedding endpoint directly; their vectors are cached in the browser so each memory is only embedded once, and again only if its text changes. You also set the minimum similarity a memory needs to be recalled.
+
+With Smart, you set the five weights, the recency half-life (after how many newer memories the recency bonus halves), and how many of the latest batches count when deciding which storylines are active.
+
+Vector and Smart then share the "What gets recalled" settings: how many memories are recalled, how many recent messages form the search, how many of the newest are always included, the importance threshold for memories that are always included, the overview settings, and where the block is injected.
+
+With Keyword, you set whether card characters' memories are always active, whether entries are marked for SillyTavern's Vector Storage, and the World Info position, depth, role and order of the entries. These only matter for Keyword, because with the other two methods the entries are switched off for World Info.
+
 **Update frequency.** These follow the approach of [Summaryception](https://github.com/Lodactio/Extension-Summaryception). "Update every N replies" sets how many new character replies wait before an update runs. "Hold back the newest replies" leaves the latest N replies unread so swipes don't trigger rollbacks. "Replies per request" sets how many replies go to the memory model in one request. Updates always wait until SillyTavern has finished generating, and "Delay after a reply" adds extra time on top. When you open an old chat with many unread replies you are asked whether to read them all, skip the history and start from here, or decide later.
 
 **Characters.** Whether to track named side characters and your persona, and how many existing memories per character are shown to the memory model so it doesn't repeat itself.
 
-**Lorebook.** By default each chat gets its own lorebook, named with a prefix you can change and bound to the chat as its chat lorebook. You can instead use one shared lorebook. If a chat already has a chat lorebook, memories are added to it. You can also set the entry text template, World Info position, depth, role and order, and the merge threshold.
-
-**Recall.** How many memories are recalled, how many recent messages form the search, how many of the newest are always included, the importance threshold for memories that are always included, the overview settings, and where the block is injected. These apply to both vector and smart recall.
-
-**Smart recall.** The five weights, the recency half-life (after how many newer memories the recency bonus halves), and how many of the latest batches count when deciding which storylines are active.
-
-**Vectorization.** Four embedding sources are available. "SillyTavern local (Transformers)" runs on the SillyTavern server with no setup; the model downloads on first use. "SillyTavern Vector Storage's source" uses whatever source, model and key you set up in SillyTavern's Vector Storage extension (OpenAI, Cohere, Ollama, llama.cpp, and the others it supports, except the ones that embed in the browser). "Ollama" and "OpenAI-compatible" call an embedding endpoint directly; their vectors are cached in the browser so each memory is only embedded once, and again only if its text changes. You also set the minimum similarity a memory needs to be recalled.
+**Lorebook.** By default each chat gets its own lorebook, named with a prefix you can change and bound to the chat as its chat lorebook. You can instead use one shared lorebook. If a chat already has a chat lorebook, memories are added to it. You can also set the entry text template, and when and how old memories are merged.
 
 **Memory model connection.** The same four options as Summaryception, using its connection code: the main API (your current connection), a saved Connection Profile, Ollama, or any OpenAI-compatible endpoint. Failed requests are retried with backoff, and a request timeout stops a model that hangs. Using a separate, cheaper model here keeps memory updates from slowing your main chat. "Test memory model" checks that the model answers with the expected JSON.
 
