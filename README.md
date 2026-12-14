@@ -1,4 +1,4 @@
-# StarKit Memory Clusters
+# Starkit Memory Clusters
 
 A SillyTavern extension that builds a lorebook of memories for each character, automatically, as you chat. Every entry belongs to one character and holds only something that character experienced, witnessed, or was told. A character who left the room doesn't learn what was said after they left, a secret whispered to one character stays with that character, and a lie is stored as "was told", never as fact.
 
@@ -63,6 +63,16 @@ Each batch of messages that has been read is remembered by a fingerprint of its 
 Branching a chat copies its lorebook, so the branch and the original each keep their own memories from that point on.
 
 When a character collects many memories, the oldest ones can be merged into fewer, denser entries. A merged entry keeps a record of the memories it came from, so if a rollback reaches one of them, the merged entry is taken apart and the surviving originals come back.
+
+## Look
+
+This extension is part of the Starkit family and has three looks. Space Age, the default, is a retro '72 style with sunset stripes, gold labels and pill buttons. Cosmic Arcade is neon mint, magenta and yellow on near-black, with pixel section titles, a blinking cursor after the name, buttons that press into hard drop shadows, and faint CRT scanlines. Both use fonts bundled in `fonts/` so they work offline (Righteous, Space Mono, Silkscreen and Space Grotesk, all under the SIL Open Font License, see `fonts/OFL.txt`). Classic is how this extension looked before version 2: it follows your SillyTavern theme and adds nothing of its own beyond the layout fixes described below.
+
+Memory Clusters draws only its settings panel (the memory list, storylines and dates all live inside it), so it has a single Look dropdown, at the bottom of its settings, labelled "Settings panel". That dropdown changes this extension only. The Starkit Hangar (https://github.com/aware-maybe/Starkit-Hangar) has a panel dropdown for the whole family: changing it there restyles every Starkit extension at once, this one included, and replaces the choice made here. Changes show straight away, and the choice is saved in `extensionSettings.starkit.ships.smc`.
+
+## On a phone
+
+Every look, Classic included, has a phone layout. On a touch screen the buttons are at least 38 pixels tall, and the pencil, bin, date and arrow icons have tap areas of about 34 pixels, so they can be hit with a thumb. On a narrow screen each memory takes two lines, its text across the full width and its controls underneath, the edit form stacks its fields with Save and Cancel kept in view at the bottom, the toolbar dropdowns sit two to a row, and the memory list scrolls inside its own box no taller than about two thirds of the screen. Dragging with the grip works by touch as well as with a mouse.
 
 ## Installation
 

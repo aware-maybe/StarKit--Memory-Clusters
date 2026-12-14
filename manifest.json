@@ -1,5 +1,5 @@
 {
-    "display_name": "StarKit Memory Clusters",
+    "display_name": "Starkit Memory Clusters",
     "loading_order": 60,
     "requires": [],
     "optional": [],
@@ -7,7 +7,7 @@
     "css": "style.css",
     "generate_interceptor": "memoryClustersGenerateInterceptor",
     "author": "aware-maybe",
-    "version": "1.11.1",
+    "version": "2.0.0",
     "homePage": "https://github.com/aware-maybe/StarKit--Memory-Clusters",
     "auto_update": true
 }

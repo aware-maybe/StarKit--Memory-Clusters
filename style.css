@@ -1,3 +1,11 @@
+/* ==========================================================================
+   Starkit Memory Clusters — styles
+   Classic look: everything down to the "mobile" section follows your
+   SillyTavern theme, and is how this panel has always looked. The Space Age
+   and Cosmic Arcade layers further down only apply while <body> has the
+   class "smc-space-age-panels" (and "smc-arcade-panels" for Arcade).
+   ========================================================================== */
+
 .memory-clusters-settings label {
     display: block;
     margin-top: 6px;
@@ -281,3 +289,662 @@ pre.mc-preview {
 .memory-clusters-settings .mc-list li.mc-date-head { list-style: none; margin: 6px 0 2px; padding: 0; opacity: 0.85; border-bottom: 1px solid rgba(128, 128, 128, 0.3); }
 .memory-clusters-settings .mc-date.mc-date-guess { font-style: italic; }
 .memory-clusters-settings .mc-date.mc-date-guess i { font-size: 0.85em; opacity: 0.8; }
+
+/* ==========================================================================
+   MOBILE (every look)
+   Bigger targets on touch screens, and rows that stack on narrow ones.
+   ========================================================================== */
+.memory-clusters-settings .mc-thread-filter { min-width: 0; }
+.memory-clusters-settings .mc-browser { max-height: min(420px, 60dvh); overscroll-behavior: contain; }
+.memory-clusters-settings details.mc-char li > span:not(.mc-move),
+.memory-clusters-settings .mc-browser ul.mc-flat li > span:not(.mc-move) { min-width: 0; overflow-wrap: anywhere; }
+.memory-clusters-settings textarea.text_pole { width: 100%; box-sizing: border-box; }
+
+.memory-clusters-settings .menu_button { gap: 6px; }
+
+@media (pointer: coarse) {
+    .memory-clusters-settings .menu_button { min-height: 38px; }
+    .memory-clusters-settings :is(.mc-edit, .mc-del, .mc-reset-prompt),
+    .memory-clusters-settings .mc-date-row > i {
+        display: inline-grid;
+        place-items: center;
+        flex: 0 0 auto;
+        min-width: 34px;
+        min-height: 34px;
+        opacity: 0.75;
+    }
+    .memory-clusters-settings .mc-move i {
+        display: inline-grid;
+        place-items: center;
+        min-width: 28px;
+        min-height: 34px;
+        padding: 0;
+    }
+    .memory-clusters-settings .mc-move .mc-drag { min-width: 24px; touch-action: none; }
+    .memory-clusters-settings details.mc-char li,
+    .memory-clusters-settings .mc-browser ul.mc-flat li { align-items: center; padding: 4px 0; }
+    .memory-clusters-settings input[type="checkbox"] { width: 20px; height: 20px; flex: 0 0 auto; }
+    .memory-clusters-settings details > summary { padding: 8px 0; }
+    .memory-clusters-settings .mc-link { display: inline-block; padding: 4px 2px; }
+    .memory-clusters-settings .mc-thread-filter,
+    .memory-clusters-settings .mc-date-pick select { min-height: 38px; }
+}
+
+@media (max-width: 600px) {
+    .memory-clusters-settings .mc-buttons > .menu_button,
+    .memory-clusters-settings .mc-buttons > button { flex: 1 1 auto; justify-content: center; }
+    .memory-clusters-settings .mc-buttons > select.mc-thread-filter { flex: 1 1 calc(50% - 4px); max-width: none; }
+    .memory-clusters-settings .mc-edit-row,
+    .memory-clusters-settings .mc-edit-row.mc-edit-row-even { flex-direction: column; gap: 6px; }
+    .memory-clusters-settings .mc-edit-row label:first-child { flex: 1 1 auto; }
+    .memory-clusters-settings .mc-edit-buttons { position: sticky; bottom: 0; padding-top: 4px; background: inherit; }
+    .memory-clusters-settings .mc-edit-buttons .menu_button { flex: 1 1 0; justify-content: center; }
+    .memory-clusters-settings .mc-assign-row input,
+    .memory-clusters-settings .mc-assign-row .mc-date-pick { flex: 1 1 100%; }
+    .memory-clusters-settings .mc-assign-row > .menu_button { flex: 1 1 0; justify-content: center; margin: 0; }
+    .memory-clusters-settings .mc-grid { grid-template-columns: 1fr 1fr; }
+    .memory-clusters-settings details.mc-section { padding: 4px 6px; }
+    .memory-clusters-settings details.mc-char ul,
+    .memory-clusters-settings .mc-browser ul.mc-flat { padding-left: 0; }
+    .memory-clusters-settings .mc-thread-body { padding-left: 4px; }
+
+    /* each memory takes two lines: the text across the full width, its controls below */
+    .memory-clusters-settings details.mc-char li[data-uid],
+    .memory-clusters-settings .mc-browser ul.mc-flat li[data-uid] { flex-wrap: wrap; align-items: flex-start; column-gap: 6px; row-gap: 0; }
+    .memory-clusters-settings li[data-uid] > .mc-pick { order: 0; margin-top: 2px; }
+    .memory-clusters-settings li[data-uid] > i[class*="fa-"]:not(.mc-edit):not(.mc-del) { order: 1; margin-top: 4px; }
+    .memory-clusters-settings li[data-uid] > span:not(.mc-move) { order: 2; flex: 1 1 calc(100% - 3em); }
+    .memory-clusters-settings details.mc-char li[data-uid]::after,
+    .memory-clusters-settings .mc-browser ul.mc-flat li[data-uid]::after { content: ''; order: 3; flex-basis: 100%; height: 0; }
+    .memory-clusters-settings li[data-uid] > .mc-move { order: 4; margin-right: auto; }
+    .memory-clusters-settings li[data-uid] > .mc-pick ~ .mc-edit { margin-left: auto; }
+    .memory-clusters-settings li[data-uid] > .mc-edit { order: 5; }
+    .memory-clusters-settings li[data-uid] > .mc-del { order: 6; }
+    .memory-clusters-settings li[data-uid]:not(:has(> .mc-move)) > .mc-edit { margin-left: auto; }
+}
+
+/* ==========================================================================
+   STARKIT · SPACE AGE '72
+   Warm cream on brown with sunset stripes. Only while <body> has the class
+   "smc-space-age-panels". The choice is saved in extensionSettings.starkit.
+   ========================================================================== */
+@font-face {
+    font-family: "Starkit Righteous";
+    src: url("fonts/righteous-latin-400-normal.woff2") format("woff2");
+    font-weight: 400; font-style: normal; font-display: swap;
+}
+@font-face {
+    font-family: "Starkit Space Mono";
+    src: url("fonts/space-mono-latin-400-normal.woff2") format("woff2");
+    font-weight: 400; font-style: normal; font-display: swap;
+}
+@font-face {
+    font-family: "Starkit Space Mono";
+    src: url("fonts/space-mono-latin-700-normal.woff2") format("woff2");
+    font-weight: 700; font-style: normal; font-display: swap;
+}
+
+body.smc-space-age-panels .memory-clusters-settings {
+    --sa-bg: #1f1510;
+    --sa-deep: #160f0b;
+    --sa-surface: #2c1f17;
+    --sa-surface-2: #3a2a1f;
+    --sa-picked: #3a2619;
+    --sa-ink: #f7e8c9;
+    --sa-muted: #bfa47e;
+    --sa-line: #5a4030;
+    --sa-item-line: #4a3527;
+    --sa-btn-line: #6b4c37;
+    --sa-orange: #ff7a1a;
+    --sa-gold: #f2b636;
+    --sa-red: #e2412b;
+    --sa-teal: #2a9d8f;
+    --sa-display: "Starkit Righteous", "Righteous", "Trebuchet MS", sans-serif;
+    --sa-mono: "Starkit Space Mono", "Space Mono", ui-monospace, monospace;
+    --sa-panel-bg:
+        radial-gradient(circle at 100% 100%, #e2412b 0 34px, #1f1510 34px 38px, #ff7a1a 38px 47px, #1f1510 47px 51px, #f2b636 51px 59px, transparent 60px),
+        radial-gradient(1.5px 1.5px at 50% 50%, rgba(247, 232, 201, .18) 98%, transparent) 0 0 / 31px 37px,
+        #1f1510;
+    --sa-stripes-top:
+        linear-gradient(#f2b636 0 0) left 0 / 100% 3px no-repeat,
+        linear-gradient(#ff7a1a 0 0) left 5px / 100% 3px no-repeat,
+        linear-gradient(#e2412b 0 0) left 10px / 100% 3px no-repeat;
+    --sa-primary: linear-gradient(180deg, #ff8f3a, #ff6a0a);
+    --sa-btn-shadow: inset 0 -2px 0 rgba(0, 0, 0, .3);
+    --sa-panel-shadow: 0 14px 34px rgba(0, 0, 0, .45);
+    --sa-radius: 14px;
+}
+
+/* ---------- the drawer ---------- */
+body.smc-space-age-panels .memory-clusters-settings .inline-drawer-header b {
+    font-family: var(--sa-display);
+    font-weight: 400;
+    letter-spacing: .02em;
+}
+body.smc-space-age-panels .memory-clusters-settings > .inline-drawer > .inline-drawer-content {
+    margin: 6px 0 10px;
+    padding: 14px 14px 26px;
+    color: var(--sa-ink);
+    font-family: var(--sa-mono);
+    font-size: .88em;
+    background: var(--sa-panel-bg);
+    border: 1.5px solid var(--sa-line);
+    border-radius: 20px;
+    box-shadow: var(--sa-panel-shadow);
+}
+body.smc-space-age-panels .memory-clusters-settings small,
+body.smc-space-age-panels .memory-clusters-settings .mc-hint { color: var(--sa-muted); opacity: 1; }
+body.smc-space-age-panels .memory-clusters-settings b { color: var(--sa-ink); }
+
+/* labels above fields: small gold capitals */
+body.smc-space-age-panels .memory-clusters-settings label:not(.checkbox_label) {
+    color: var(--sa-gold);
+    font-size: .78em;
+    font-weight: 700;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+}
+body.smc-space-age-panels .memory-clusters-settings label:not(.checkbox_label) small {
+    font-size: 1.15em;
+    letter-spacing: .08em;
+    color: var(--sa-gold);
+}
+body.smc-space-age-panels .memory-clusters-settings label:not(.checkbox_label) :is(input, select, textarea) {
+    color: var(--sa-ink);
+    font-size: 1.28em;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-transform: none;
+}
+
+/* fields */
+body.smc-space-age-panels .memory-clusters-settings :is(select, .text_pole, textarea) {
+    color: var(--sa-ink);
+    font-family: var(--sa-mono);
+    background: var(--sa-surface-2);
+    border: 1.5px solid var(--sa-btn-line);
+    border-radius: 10px;
+}
+body.smc-space-age-panels .memory-clusters-settings :is(select, .text_pole, textarea):focus { border-color: var(--sa-orange); outline: none; }
+body.smc-space-age-panels .memory-clusters-settings select {
+    padding-right: 28px;
+    background: var(--sa-surface-2) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f2b636' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center / 12px 12px;
+    -webkit-appearance: none;
+    appearance: none;
+}
+body.smc-arcade-panels .memory-clusters-settings select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2339f5d0' stroke-width='3' stroke-linecap='square'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+body.smc-space-age-panels .memory-clusters-settings input[type="checkbox"] { accent-color: var(--sa-orange); }
+
+/* buttons: pills with a dark underside */
+body.smc-space-age-panels .memory-clusters-settings .menu_button {
+    color: var(--sa-ink);
+    font-family: var(--sa-mono);
+    font-weight: 700;
+    background: var(--sa-surface-2);
+    border: 1.5px solid var(--sa-btn-line);
+    border-radius: 999px;
+    box-shadow: var(--sa-btn-shadow);
+    filter: none;
+}
+body.smc-space-age-panels .memory-clusters-settings .menu_button:hover { border-color: var(--sa-gold); }
+body.smc-space-age-panels .memory-clusters-settings .menu_button i { color: var(--sa-gold); }
+body.smc-space-age-panels .memory-clusters-settings #mc_run {
+    color: var(--sa-bg);
+    background: var(--sa-primary);
+    border-color: var(--sa-orange);
+}
+body.smc-space-age-panels .memory-clusters-settings #mc_run i { color: var(--sa-bg); }
+body.smc-space-age-panels .memory-clusters-settings #mc_stop { border-bottom: 3px solid var(--sa-red); }
+body.smc-space-age-panels .memory-clusters-settings .menu_button.mc-on,
+body.smc-space-age-panels .memory-clusters-settings .mc-on {
+    outline: none;
+    border-color: var(--sa-orange);
+    background: var(--sa-picked);
+}
+body.smc-space-age-panels .memory-clusters-settings .menu_button:disabled,
+body.smc-space-age-panels .memory-clusters-settings .menu_button.disabled { opacity: .45; }
+
+/* status: a card with the sunset stripes on top */
+body.smc-space-age-panels .memory-clusters-settings .mc-status {
+    padding: 20px 12px 10px;
+    color: var(--sa-ink);
+    background: var(--sa-stripes-top), var(--sa-surface);
+    background-origin: border-box;
+    border: 1.5px solid var(--sa-item-line);
+    border-radius: 12px;
+}
+body.smc-space-age-panels .memory-clusters-settings .mc-status b { color: var(--sa-gold); }
+body.smc-space-age-panels .memory-clusters-settings .mc-busy:not(:empty) { color: var(--sa-orange); }
+
+/* sections: folded cards */
+body.smc-space-age-panels .memory-clusters-settings details.mc-section {
+    margin-top: 10px;
+    padding: 4px 12px;
+    background: var(--sa-surface);
+    border: 1.5px solid var(--sa-item-line);
+    border-radius: var(--sa-radius);
+}
+body.smc-space-age-panels .memory-clusters-settings details.mc-section[open] { padding-bottom: 10px; }
+body.smc-space-age-panels .memory-clusters-settings details.mc-section > summary {
+    color: var(--sa-ink);
+    font-family: var(--sa-display);
+    font-weight: 400;
+    font-size: 1.12em;
+    letter-spacing: .02em;
+}
+body.smc-space-age-panels .memory-clusters-settings details.mc-section > summary::marker { color: var(--sa-orange); }
+body.smc-space-age-panels .memory-clusters-settings details.mc-section[open] > summary {
+    margin-bottom: 6px;
+    padding-bottom: 14px;
+    background: linear-gradient(#f2b636 0 0) left calc(100% - 8px) / 46px 3px no-repeat,
+                linear-gradient(#ff7a1a 0 0) 52px calc(100% - 8px) / 26px 3px no-repeat,
+                linear-gradient(#e2412b 0 0) 84px calc(100% - 8px) / 14px 3px no-repeat;
+}
+
+/* the memory list */
+body.smc-space-age-panels .memory-clusters-settings .mc-browser {
+    padding: 4px 6px;
+    background: var(--sa-deep);
+    border: 1.5px solid var(--sa-item-line);
+    border-radius: 12px;
+    scrollbar-color: var(--sa-btn-line) transparent;
+}
+body.smc-space-age-panels .memory-clusters-settings details.mc-char > summary { color: var(--sa-ink); }
+body.smc-space-age-panels .memory-clusters-settings details.mc-char > summary b { font-family: var(--sa-display); font-weight: 400; color: var(--sa-gold); }
+body.smc-space-age-panels .memory-clusters-settings details.mc-char li,
+body.smc-space-age-panels .memory-clusters-settings .mc-browser ul.mc-flat li { border-bottom: 1px solid var(--sa-item-line); }
+body.smc-space-age-panels .memory-clusters-settings details.mc-char li.mc-picked,
+body.smc-space-age-panels .memory-clusters-settings .mc-browser ul.mc-flat li.mc-picked {
+    background: var(--sa-picked);
+    box-shadow: inset 3px 0 0 var(--sa-orange);
+}
+body.smc-space-age-panels .memory-clusters-settings li.ui-sortable-helper { background: var(--sa-surface-2) !important; border-radius: 8px; }
+body.smc-space-age-panels .memory-clusters-settings li.ui-sortable-placeholder { border: 1.5px dashed var(--sa-orange) !important; border-radius: 8px; }
+body.smc-space-age-panels .memory-clusters-settings .mc-list li.mc-date-head {
+    color: var(--sa-gold);
+    border-bottom: 1.5px solid var(--sa-line);
+    opacity: 1;
+}
+body.smc-space-age-panels .memory-clusters-settings .mc-list li.mc-date-head small { color: var(--sa-gold); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+body.smc-space-age-panels .memory-clusters-settings .mc-who { color: var(--sa-gold); }
+body.smc-space-age-panels .memory-clusters-settings .mc-important { color: var(--sa-gold); }
+body.smc-space-age-panels .memory-clusters-settings :is(.mc-edit, .mc-del, .mc-reset-prompt, .mc-move i, .mc-date-row > i) { color: var(--sa-muted); }
+body.smc-space-age-panels .memory-clusters-settings :is(.mc-edit, .mc-reset-prompt):hover { color: var(--sa-gold); }
+body.smc-space-age-panels .memory-clusters-settings .mc-del:hover { color: var(--sa-red); }
+body.smc-space-age-panels .memory-clusters-settings .mc-link { color: var(--sa-gold); opacity: 1; text-decoration: underline dotted; text-underline-offset: 3px; }
+body.smc-space-age-panels .memory-clusters-settings .mc-add { color: var(--sa-ink); opacity: 1; }
+
+/* date badges: small gold pills */
+body.smc-space-age-panels .memory-clusters-settings .mc-date {
+    color: var(--sa-bg);
+    background: var(--sa-gold);
+    border: 0;
+    border-radius: 999px;
+    padding: 0 7px;
+    font-weight: 700;
+    opacity: 1;
+}
+body.smc-space-age-panels .memory-clusters-settings .mc-date.mc-date-guess {
+    color: var(--sa-gold);
+    background: transparent;
+    border: 1.5px dashed var(--sa-gold);
+}
+body.smc-space-age-panels .memory-clusters-settings .mc-date-row:hover { background: var(--sa-surface-2); }
+
+/* overviews, storyline summaries and quotes: a bar on the left */
+body.smc-space-age-panels .memory-clusters-settings .mc-digest,
+body.smc-space-age-panels .memory-clusters-settings .mc-thread-summary {
+    color: var(--sa-ink);
+    background: var(--sa-surface-2);
+    border-left: 4px solid var(--sa-orange);
+    border-radius: 0 10px 10px 0;
+}
+body.smc-space-age-panels .memory-clusters-settings details.mc-thread > summary b { font-family: var(--sa-display); font-weight: 400; color: var(--sa-gold); }
+body.smc-space-age-panels .memory-clusters-settings .mc-active { color: var(--sa-orange); font-weight: 700; }
+
+/* forms and the selection bar */
+body.smc-space-age-panels .memory-clusters-settings .mc-edit-form,
+body.smc-space-age-panels .memory-clusters-settings .mc-assign-bar {
+    background: var(--sa-surface-2);
+    border: 1.5px solid var(--sa-btn-line);
+    border-radius: 12px;
+}
+body.smc-space-age-panels .memory-clusters-settings .mc-edit-form .mc-edit-save {
+    color: var(--sa-bg);
+    background: var(--sa-primary);
+    border-color: var(--sa-orange);
+}
+body.smc-space-age-panels .memory-clusters-settings .mc-edit-form .mc-edit-save i { color: var(--sa-bg); }
+body.smc-space-age-panels .memory-clusters-settings .mc-conn-status { border: 1.5px solid var(--sa-item-line); border-radius: 10px; }
+body.smc-space-age-panels .memory-clusters-settings .mc-conn-status.success { background: rgba(42, 157, 143, .25); border-color: var(--sa-teal); }
+body.smc-space-age-panels .memory-clusters-settings .mc-conn-status.error { background: rgba(226, 65, 43, .2); border-color: var(--sa-red); }
+body.smc-space-age-panels .memory-clusters-settings .mc-warning { color: var(--sa-orange); }
+
+/* ==========================================================================
+   STARKIT · COSMIC ARCADE
+   Neon mint, magenta and yellow on near-black, pixel type, hard drop shadows
+   and faint CRT scanlines. Built on Space Age: <body> keeps the Space Age
+   class and "smc-arcade-panels" recolours and reshapes it.
+   Silkscreen and Space Grotesk are bundled in fonts/ (SIL Open Font License).
+   ========================================================================== */
+@font-face {
+    font-family: "Starkit Silkscreen";
+    src: url("fonts/silkscreen-latin-400-normal.woff2") format("woff2");
+    font-weight: 400; font-style: normal; font-display: swap;
+}
+@font-face {
+    font-family: "Starkit Space Grotesk";
+    src: url("fonts/space-grotesk-latin-400-normal.woff2") format("woff2");
+    font-weight: 400; font-style: normal; font-display: swap;
+}
+@font-face {
+    font-family: "Starkit Space Grotesk";
+    src: url("fonts/space-grotesk-latin-700-normal.woff2") format("woff2");
+    font-weight: 700; font-style: normal; font-display: swap;
+}
+
+body.smc-arcade-panels .memory-clusters-settings {
+    --sa-bg: #0b0620;
+    --sa-deep: #06040f;
+    --sa-surface: #150d33;
+    --sa-surface-2: #1f1450;
+    --sa-picked: #12234a;
+    --sa-ink: #ecf0ff;
+    --sa-muted: #8b84c7;
+    --sa-line: #4b33b5;
+    --sa-item-line: #2d2170;
+    --sa-btn-line: #6a4fe0;
+    --sa-orange: #39f5d0;
+    --sa-gold: #ffe14d;
+    --sa-red: #ff4fd8;
+    --sa-teal: #7aa7ff;
+    --sa-display: "Starkit Silkscreen", "Silkscreen", "Courier New", monospace;
+    --sa-mono: "Starkit Space Grotesk", "Space Grotesk", system-ui, sans-serif;
+    --sa-panel-bg:
+        radial-gradient(1.5px 1.5px at 12% 18%, #fff 98%, transparent),
+        radial-gradient(1.5px 1.5px at 72% 34%, #39f5d0 98%, transparent),
+        radial-gradient(2px 2px at 44% 82%, #ff4fd8 98%, transparent),
+        radial-gradient(1.5px 1.5px at 90% 76%, #ffe14d 98%, transparent),
+        radial-gradient(1px 1px at 50% 50%, rgba(255, 255, 255, .45) 98%, transparent) 0 0 / 37px 41px,
+        radial-gradient(1px 1px at 50% 50%, rgba(57, 245, 208, .35) 98%, transparent) 11px 19px / 53px 47px,
+        linear-gradient(180deg, #0b0620, #120838);
+    --sa-stripes-top:
+        linear-gradient(#ffe14d 0 0) left 0 / 100% 2px no-repeat,
+        linear-gradient(#ff4fd8 0 0) left 5px / 100% 2px no-repeat,
+        linear-gradient(#39f5d0 0 0) left 10px / 100% 2px no-repeat;
+    --sa-primary: linear-gradient(180deg, #5cffe0, #22d8b4);
+    --sa-btn-shadow: 3px 3px 0 #000;
+    --sa-panel-shadow: 0 0 0 2px #000, 6px 6px 0 #000, 0 0 40px rgba(57, 245, 208, .14);
+}
+
+/* square corners, pixel style */
+body.smc-arcade-panels .memory-clusters-settings,
+body.smc-arcade-panels .memory-clusters-settings *,
+body.smc-arcade-panels .memory-clusters-settings .inline-drawer-content :is(input, select, textarea, .text_pole, .menu_button, button) {
+    border-radius: 3px !important;
+}
+body.smc-arcade-panels .memory-clusters-settings > .inline-drawer > .inline-drawer-content { position: relative; }
+/* faint CRT scanlines over the panel */
+body.smc-arcade-panels .memory-clusters-settings > .inline-drawer > .inline-drawer-content::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: repeating-linear-gradient(180deg, transparent 0 2px, rgba(0, 0, 0, .16) 2px 3px);
+}
+
+/* buttons press down into their hard shadow */
+body.smc-arcade-panels .memory-clusters-settings :is(button, .menu_button) {
+    box-shadow: 3px 3px 0 #000;
+    transition: transform .06s, box-shadow .06s;
+}
+body.smc-arcade-panels .memory-clusters-settings :is(button, .menu_button):active {
+    transform: translate(2px, 2px);
+    box-shadow: 1px 1px 0 #000 !important;
+}
+body.smc-arcade-panels .memory-clusters-settings #mc_run,
+body.smc-arcade-panels .memory-clusters-settings #mc_run i,
+body.smc-arcade-panels .memory-clusters-settings .mc-edit-form .mc-edit-save,
+body.smc-arcade-panels .memory-clusters-settings .mc-edit-form .mc-edit-save i { color: #0b0620; }
+
+/* pixel titles; the drawer title gets a blinking cursor */
+body.smc-arcade-panels .memory-clusters-settings .inline-drawer-header b {
+    text-transform: uppercase;
+    letter-spacing: .03em;
+    text-shadow: 2px 2px 0 #ff4fd8;
+}
+body.smc-arcade-panels .memory-clusters-settings .inline-drawer-header b::after {
+    content: "_";
+    margin-left: 2px;
+    color: #39f5d0;
+    text-shadow: none;
+    animation: smc-blink 1s steps(1) infinite;
+}
+@keyframes smc-blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+    body.smc-arcade-panels .memory-clusters-settings .inline-drawer-header b::after { animation: none; }
+}
+body.smc-arcade-panels .memory-clusters-settings details.mc-section > summary,
+body.smc-arcade-panels .memory-clusters-settings label:not(.checkbox_label),
+body.smc-arcade-panels .memory-clusters-settings label:not(.checkbox_label) small,
+body.smc-arcade-panels .memory-clusters-settings .mc-list li.mc-date-head small {
+    font-family: var(--sa-display);
+    font-weight: 400;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+}
+body.smc-arcade-panels .memory-clusters-settings details.mc-section > summary { font-size: 1em; text-shadow: 2px 2px 0 #ff4fd8; }
+body.smc-arcade-panels .memory-clusters-settings details.mc-section[open] > summary {
+    background: linear-gradient(#ffe14d 0 0) left calc(100% - 8px) / 46px 2px no-repeat,
+                linear-gradient(#ff4fd8 0 0) 52px calc(100% - 8px) / 26px 2px no-repeat,
+                linear-gradient(#39f5d0 0 0) 84px calc(100% - 8px) / 14px 2px no-repeat;
+}
+body.smc-arcade-panels .memory-clusters-settings .mc-date { color: #0b0620; }
+body.smc-arcade-panels .memory-clusters-settings details.mc-char li.mc-picked,
+body.smc-arcade-panels .memory-clusters-settings .mc-browser ul.mc-flat li.mc-picked { box-shadow: inset 4px 0 0 #39f5d0, 0 0 14px rgba(57, 245, 208, .18); }
+body.smc-arcade-panels .memory-clusters-settings :is(select, .text_pole, textarea):focus { box-shadow: 0 0 0 1px #39f5d0, 0 0 14px rgba(57, 245, 208, .3); }
+body.smc-arcade-panels .memory-clusters-settings .mc-digest,
+body.smc-arcade-panels .memory-clusters-settings .mc-thread-summary { border-left-color: #ff4fd8; }
+
+/* ==========================================================================
+   Starkit Look switches (the same block is in every Starkit extension)
+   ========================================================================== */
+.starkit-look {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 10px;
+    padding: 12px;
+    color: var(--SmartThemeBodyColor, #dcdcd2);
+    background: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdcd2) 4%, transparent);
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #dcdcd2) 12%, transparent);
+    border-radius: 10px;
+}
+.starkit-look-title {
+    font-size: 0.8em;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdcd2) 62%, transparent);
+}
+.starkit-look-title small {
+    font-size: 0.95em;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-transform: none;
+    margin-left: 4px;
+}
+.starkit-look-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+}
+.starkit-look-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1 1 150px;
+}
+.starkit-look-text span { font-weight: 500; }
+.starkit-look-text small {
+    font-size: 0.82em;
+    color: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdcd2) 62%, transparent);
+}
+/* this panel styles every <small> as a block; the Look box keeps its own */
+.memory-clusters-settings .starkit-look small { display: inline; margin: 0; opacity: 1; }
+.memory-clusters-settings .starkit-look-text small { display: block; }
+
+body.smc-space-age-panels .memory-clusters-settings .starkit-look {
+    color: var(--sa-ink);
+    font-family: var(--sa-mono);
+    background: var(--sa-surface);
+    border: 1.5px solid var(--sa-item-line);
+    border-radius: 12px;
+}
+body.smc-space-age-panels .memory-clusters-settings .starkit-look-title,
+body.smc-space-age-panels .memory-clusters-settings .starkit-look-text small { color: var(--sa-muted); }
+body.smc-space-age-panels .memory-clusters-settings .starkit-look-title { font-size: .72em; font-weight: 700; letter-spacing: .12em; }
+body.smc-space-age-panels .memory-clusters-settings .starkit-look-text span { font-weight: 700; }
+
+/* ==========================================================================
+   LOOK DROPDOWN (in the settings panel)
+   ========================================================================== */
+.starkit-dd {
+    position: relative;
+    flex: 0 0 auto;
+    min-width: 168px;
+}
+.starkit-dd-btn,
+.starkit-dd-opt {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    margin: 0;
+    font: inherit;
+    text-align: left;
+    color: var(--SmartThemeBodyColor, #dcdcd2);
+    cursor: pointer;
+}
+.starkit-dd-btn {
+    min-height: 38px;
+    padding: 6px 10px;
+    background: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdcd2) 8%, transparent);
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #dcdcd2) 12%, transparent);
+    border-radius: 7px;
+}
+.starkit-dd-btn:hover,
+.starkit-dd.is-open .starkit-dd-btn {
+    border-color: color-mix(in srgb, var(--SmartThemeQuoteColor, #e18a24) 55%, transparent);
+}
+.starkit-dd-name { flex: 1 1 auto; font-weight: 600; white-space: nowrap; }
+.starkit-dd-chev { font-size: .8em; opacity: .7; transition: transform .15s; }
+.starkit-dd.is-open .starkit-dd-chev { transform: rotate(180deg); }
+.starkit-dd.is-open {
+    flex: 1 1 100%;
+}
+/* opens in place, pushing what is below down, so the settings drawer never clips it */
+.starkit-dd-menu {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    width: 100%;
+    margin-top: 5px;
+    padding: 5px;
+    background: var(--SmartThemeBlurTintColor, #171717);
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #dcdcd2) 14%, transparent);
+    border-radius: 10px;
+    box-shadow: 0 10px 28px var(--SmartThemeShadowColor, rgba(0, 0, 0, .5));
+}
+.starkit-dd-menu[hidden] { display: none; }
+.starkit-dd-opt {
+    padding: 7px 9px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+}
+.starkit-dd-opt:hover,
+.starkit-dd-opt:focus-visible {
+    outline: none;
+    background: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdcd2) 8%, transparent);
+}
+.starkit-dd-opt.is-on {
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor, #e18a24) 16%, transparent);
+    border-color: color-mix(in srgb, var(--SmartThemeQuoteColor, #e18a24) 55%, transparent);
+}
+.starkit-dd-text { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; }
+.starkit-dd-text b { font-weight: 600; }
+.starkit-dd-text small { font-size: .8em; opacity: .62; }
+.memory-clusters-settings .starkit-dd-text small { display: block; opacity: .62; }
+.starkit-dd-check { visibility: hidden; color: var(--SmartThemeQuoteColor, #e18a24); }
+.starkit-dd-opt.is-on .starkit-dd-check { visibility: visible; }
+.starkit-sw { display: inline-flex; flex: none; gap: 2px; }
+.starkit-sw i { width: 9px; height: 18px; border-radius: 2px; }
+.starkit-sw-space-age i:nth-child(1) { background: #e2412b; }
+.starkit-sw-space-age i:nth-child(2) { background: #ff7a1a; }
+.starkit-sw-space-age i:nth-child(3) { background: #f2b636; }
+.starkit-sw-arcade i:nth-child(1) { background: #39f5d0; }
+.starkit-sw-arcade i:nth-child(2) { background: #ff4fd8; }
+.starkit-sw-arcade i:nth-child(3) { background: #ffe14d; }
+.starkit-sw-classic i:nth-child(1) { background: var(--SmartThemeQuoteColor, #e18a24); }
+.starkit-sw-classic i:nth-child(2) { background: var(--SmartThemeEmColor, #919191); }
+.starkit-sw-classic i:nth-child(3) { background: var(--SmartThemeBodyColor, #dcdcd2); }
+@media (max-width: 480px) {
+    .starkit-look-row { flex-wrap: wrap; }
+    .starkit-dd { flex: 1 1 100%; }
+}
+
+/* Space Age (and Arcade, which recolours it) */
+body.smc-space-age-panels .memory-clusters-settings .starkit-dd-btn,
+body.smc-space-age-panels .memory-clusters-settings .starkit-dd-opt {
+    color: var(--sa-ink);
+    font-family: var(--sa-mono);
+}
+body.smc-space-age-panels .memory-clusters-settings .starkit-dd-btn {
+    background: var(--sa-surface-2);
+    border: 1.5px solid var(--sa-btn-line);
+    border-bottom: 3px solid var(--sa-orange);
+    border-radius: 999px;
+    box-shadow: var(--sa-btn-shadow);
+}
+body.smc-space-age-panels .memory-clusters-settings .starkit-dd-btn:hover,
+body.smc-space-age-panels .memory-clusters-settings .starkit-dd.is-open .starkit-dd-btn {
+    border-color: var(--sa-gold);
+    border-bottom-color: var(--sa-orange);
+}
+body.smc-space-age-panels .memory-clusters-settings .starkit-dd-name,
+body.smc-space-age-panels .memory-clusters-settings .starkit-dd-text b { font-weight: 700; }
+body.smc-space-age-panels .memory-clusters-settings .starkit-dd-menu {
+    background: var(--sa-stripes-top), var(--sa-bg);
+    padding-top: 18px;
+    border: 1.5px solid var(--sa-line);
+    border-radius: 16px;
+    box-shadow: var(--sa-panel-shadow);
+}
+body.smc-space-age-panels .memory-clusters-settings .starkit-dd-opt { border-radius: 12px; }
+body.smc-space-age-panels .memory-clusters-settings .starkit-dd-opt:hover,
+body.smc-space-age-panels .memory-clusters-settings .starkit-dd-opt:focus-visible { background: var(--sa-surface-2); }
+body.smc-space-age-panels .memory-clusters-settings .starkit-dd-opt.is-on {
+    background: var(--sa-picked);
+    border-color: var(--sa-orange);
+}
+body.smc-space-age-panels .memory-clusters-settings .starkit-dd-text small { color: var(--sa-muted); opacity: 1; }
+body.smc-space-age-panels .memory-clusters-settings .starkit-dd-check { color: var(--sa-orange); }
+body.smc-space-age-panels .memory-clusters-settings .starkit-sw i { border-radius: 999px; width: 8px; height: 16px; }
+
+/* Cosmic Arcade extras for the dropdown */
+body.smc-arcade-panels .memory-clusters-settings .starkit-dd-name,
+body.smc-arcade-panels .memory-clusters-settings .starkit-dd-text b {
+    font-family: var(--sa-display);
+    font-weight: 400;
+    text-transform: uppercase;
+    letter-spacing: .03em;
+}
+body.smc-arcade-panels .memory-clusters-settings .starkit-dd-btn { border-bottom-width: 1.5px; }
+body.smc-arcade-panels .memory-clusters-settings .starkit-dd-menu { padding-top: 16px; }
+body.smc-arcade-panels .memory-clusters-settings .starkit-dd-opt.is-on { box-shadow: inset 4px 0 0 var(--sa-orange); }
+body.smc-arcade-panels .memory-clusters-settings .starkit-sw i { border-radius: 0 !important; box-shadow: 0 0 6px currentColor; }
