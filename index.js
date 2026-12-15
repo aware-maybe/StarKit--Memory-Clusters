@@ -50,6 +50,7 @@ const TUNING = Object.freeze({
     generationIdlePoll: 1_000,     // ms between "is ST still generating?" checks
     generationIdleSettle: 1_500,   // ms ST must stay idle before we start
     messageReceivedDelay: 500,
+    overviewBacklogBatches: 3, // with this many batches waiting, overviews are written once all are read
     verifyDelay: 800,              // debounce for edits / deletions / swipes
     recallTimeout: 20_000,         // ms before vector recall gives up and uses recent memories
     maxMemoryWords: 60,
@@ -1389,6 +1390,7 @@ async function processRange(start, end) {
         await maybeConsolidate(bookName, key).catch(e => console.warn(LOG, 'Consolidation failed:', e));
     }
     for (const key of touched) {
+        if (deferredDigests) { deferredDigests.add(key); continue; }
         await maybeUpdateDigest(bookName, key).catch(e => console.warn(LOG, 'Overview update failed:', e));
     }
     await indexCharacters(bookName, [...touched]);
@@ -1850,7 +1852,9 @@ async function removeBatchEntries(bookName, batchIds) {
         }
     });
     if (restored) log(`Restored ${restored} original memories after rollback`);
-    return new Map([...lostDates].map(([id, m]) => [id, [...m].sort((a, b) => b[1] - a[1])[0][0]]));
+    // A batch's date is given back only if its dated memories all had the same one. With
+    // several dates, one date for all would be wrong for most: they are dated again instead.
+    return new Map([...lostDates].filter(([, m]) => m.size === 1).map(([id, m]) => [id, [...m.keys()][0]]));
 }
 
 // ─── Planning ────────────────────────────────────────────────────────
@@ -1921,6 +1925,7 @@ function planWork({ includeHeld = false } = {}) {
 // ─── Runner ──────────────────────────────────────────────────────────
 
 let running = false;
+let deferredDigests = null;   // while a backlog is read: characters whose overview is checked at the end
 let rerunWanted = false;
 const backlogDeferred = new Set();
 
@@ -1977,6 +1982,8 @@ async function runUpdate({ force = false } = {}) {
         }
 
         let done = 0, failed = false;
+        // A backlog: overviews are written once, after every batch is read, not after each one.
+        deferredDigests = plan.ranges.length >= TUNING.overviewBacklogBatches ? new Set() : null;
         for (const r of plan.ranges) {
             if (currentChatId() !== chatId || !getSettings().enabled) break;
             if (getSettings().paused && !force) break;
@@ -1985,6 +1992,13 @@ async function runUpdate({ force = false } = {}) {
             done++;
         }
         if (done > 1) notify('info', `Read ${done} batches for memories.`);
+        const waiting = deferredDigests;
+        deferredDigests = null;
+        // Stopped early: the overviews are checked again after the next batch is read.
+        if (waiting && !failed && done === plan.ranges.length && currentChatId() === chatId) {
+            const book = getStore()?.bookName;
+            for (const key of waiting) await maybeUpdateDigest(book, key).catch(e => console.warn(LOG, 'Overview update failed:', e));
+        }
         if (!failed && currentChatId() === chatId) await refreshMissingDigests(getStore()?.bookName);
         if (failed) log('Stopped after a failed batch; will retry on the next update.');
     } catch (e) {
@@ -1992,6 +2006,7 @@ async function runUpdate({ force = false } = {}) {
         else { console.error(LOG, e); toastr.error(`Memory update error: ${e?.message || e}`, TITLE); }
     } finally {
         running = false;
+        deferredDigests = null;
         setStatus('');
         updateButtons();
         updateUI();

@@ -91,7 +91,7 @@ The section lists everyone who has memories in this chat, with how many each one
 
 Each character can keep an "overview". This is a short summary of everything they know: important facts, how they feel about others, promises, secrets, and things that aren't settled yet. It is sent every time they recall, so the character keeps the big picture even when the search misses something. With Keyword, it becomes a lorebook entry that is always on.
 
-The first overview is written once a character has 8 memories. It is rewritten after every 12 new ones. You can change both numbers. Each rewrite sends one request to the memory model. If memories are deleted or undone, the overview is written again so it doesn't keep a fact that is gone. If you edited the overview yourself, your version is kept and used as the starting point for the next rewrite.
+The first overview is written once a character has 8 memories. It is rewritten after every 12 new ones. You can change both numbers. Each rewrite sends one request to the memory model. If memories are deleted or undone, the overview is written again so it doesn't keep a fact that is gone. If you edited the overview yourself, your version is kept and used as the starting point for the next rewrite. When a lot of messages are waiting to be read, like when you open an old chat, the overview waits until all of them are read. Then it is written once.
 
 ##💫 Storylines
 
@@ -118,6 +118,8 @@ Set a date in a memory's editor, or when you add one. To date many memories at o
 Turn on "New memories take the latest in-story date" and every new memory gets the latest date before it in the story. Then you only need to set a date when time moves on.
 
 **Dates from the memory model.** Turn on "Let the memory model date new memories" (it is off by default) and the memory model dates each new memory itself. It sees the dates you already use, so it keeps your style and counts on from there. For example, "the next morning" after "Day 3, evening" becomes "Day 4, morning". It only adds a date when the messages make the time clear. Its dates show a small wand icon until you change them. This adds no extra request.
+
+When messages are read again, for example after an edit or a branch, their new memories get the old date back. If the old memories had different dates, one date can't fit them all. Then the memory model dates them again, or they come back with no date if that setting is off.
 
 **Changing a date everywhere.** The "In-story dates" section lists every date with how many memories have it. The pen renames that date on all of them at once. If you type a date that is already in use, the two become one. The calendar icon takes the date off all of them. The filter icon shows only those memories.
 
