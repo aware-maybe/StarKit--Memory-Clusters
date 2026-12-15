@@ -260,6 +260,12 @@
                 <summary>Characters</summary>
                 <small>Every character card in the chat (or every group member) gets its own memories. Turn a card off if it's a narrator: it then gets no memories of its own, and the side characters it plays are recalled instead (side character tracking should be on).</small>
                 <div id="mc_card_toggles" class="mc-card-toggles"></div>
+                <label>Characters with memories</label>
+                <div id="mc_char_list" class="mc-char-list"></div>
+                <div class="mc-buttons">
+                    <button id="mc_add_char" class="menu_button" title="Give a character memories in this chat, or bring back one you removed"><i class="fa-solid fa-user-plus"></i> Add a character</button>
+                </div>
+                <small>Tap a character for their settings. "Clear all memories" deletes their memories and keeps them in the list. "Remove" deletes their memories too, and they get no new ones in this chat until you add them again. Both ask first.</small>
                 <label class="checkbox_label"><input type="checkbox" data-setting="trackNpcs"> <span>Also track named side characters (NPCs)</span></label>
                 <label class="checkbox_label"><input type="checkbox" data-setting="trackUser"> <span>Also track your persona</span></label>
                 <label>Known memories shown to the model per character</label>

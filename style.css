@@ -16,6 +16,35 @@
     margin-top: 4px;
 }
 
+/* characters with memories (Characters section) */
+.memory-clusters-settings .mc-char-list { display: flex; flex-direction: column; gap: 4px; margin: 4px 0; }
+.memory-clusters-settings details.mc-cm {
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, .2));
+    border-radius: 6px;
+    padding: 2px 8px;
+}
+.memory-clusters-settings details.mc-cm > summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    list-style: none;
+    padding: 4px 0;
+}
+.memory-clusters-settings details.mc-cm > summary::-webkit-details-marker { display: none; }
+.memory-clusters-settings .mc-cm-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.memory-clusters-settings .mc-cm-name small { display: inline; opacity: .75; }
+.memory-clusters-settings .mc-cm-count { flex: none; opacity: .8; font-size: .9em; }
+.memory-clusters-settings .mc-cm-gear { flex: none; opacity: .7; transition: transform .2s; }
+.memory-clusters-settings details.mc-cm[open] .mc-cm-gear { transform: rotate(60deg); opacity: 1; }
+.memory-clusters-settings .mc-cm-body { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0 6px; }
+.memory-clusters-settings .mc-cm-body .menu_button { flex: 1 1 auto; margin: 0; }
+.memory-clusters-settings .mc-cm-body .mc-cm-remove { color: var(--warning, #e2412b); }
+.memory-clusters-settings .mc-cm-removed { margin-top: 4px; }
+@media (pointer: coarse) {
+    .memory-clusters-settings details.mc-cm > summary { min-height: 40px; }
+}
+
 /* a heading inside a section, such as one recall method's own settings */
 .memory-clusters-settings .mc-subhead {
     margin-top: 12px;
@@ -452,6 +481,15 @@ body.smc-space-age-panels .memory-clusters-settings .mc-subhead {
     font-weight: 400;
     font-size: 1.02em;
 }
+body.smc-space-age-panels .memory-clusters-settings details.mc-cm {
+    background: var(--sa-surface-2);
+    border: 1.5px solid var(--sa-btn-line);
+    border-radius: 12px;
+}
+body.smc-space-age-panels .memory-clusters-settings details.mc-cm[open] { border-color: var(--sa-orange); }
+body.smc-space-age-panels .memory-clusters-settings .mc-cm-name b { color: var(--sa-gold); font-family: var(--sa-display); font-weight: 400; }
+body.smc-space-age-panels .memory-clusters-settings .mc-cm-gear { color: var(--sa-orange); }
+body.smc-space-age-panels .memory-clusters-settings .mc-cm-body .mc-cm-remove { color: #ff8a73; }
 /* labels above fields: small gold capitals */
 body.smc-space-age-panels .memory-clusters-settings label:not(.checkbox_label) {
     color: var(--sa-gold);
@@ -764,6 +802,10 @@ body.smc-arcade-panels .memory-clusters-settings .mc-subhead {
     text-transform: uppercase;
     letter-spacing: .05em;
 }
+body.smc-arcade-panels .memory-clusters-settings details.mc-cm[open] { border-color: #39f5d0; box-shadow: 3px 3px 0 #ff4fd8; }
+body.smc-arcade-panels .memory-clusters-settings .mc-cm-name b { color: #ffe14d; }
+body.smc-arcade-panels .memory-clusters-settings .mc-cm-gear { color: #39f5d0; }
+body.smc-arcade-panels .memory-clusters-settings .mc-cm-body .mc-cm-remove { color: #ff4fd8; }
 body.smc-arcade-panels .memory-clusters-settings .mc-date { color: #0b0620; }
 body.smc-arcade-panels .memory-clusters-settings details.mc-char li.mc-picked,
 body.smc-arcade-panels .memory-clusters-settings .mc-browser ul.mc-flat li.mc-picked { box-shadow: inset 4px 0 0 #39f5d0, 0 0 14px rgba(57, 245, 208, .18); }

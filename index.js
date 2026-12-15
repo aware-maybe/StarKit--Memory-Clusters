@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
@@ -1037,16 +1037,34 @@ function parseActiveThreads(raw) {
 function knownCast(data) {
     const s = getSettings();
     const cast = new Map();
-    for (const c of getCards()) if (!c.excluded) cast.set(c.key, c);
+    const removed = removedKeys();
+    for (const c of getCards()) if (!c.excluded && !removed.has(c.key)) cast.set(c.key, c);
     if (s.trackUser) {
         const u = userName();
-        cast.set(`user:${norm(u)}`, { key: `user:${norm(u)}`, name: u, kind: KIND.USER });
+        if (!removed.has(`user:${norm(u)}`)) cast.set(`user:${norm(u)}`, { key: `user:${norm(u)}`, name: u, kind: KIND.USER });
+    }
+    for (const c of getStore()?.addedChars || []) {
+        if (!removed.has(c.key) && !cast.has(c.key)) cast.set(c.key, { key: c.key, name: c.name, kind: c.kind });
     }
     for (const e of ourEntries(data)) {
         const m = e.memClusters;
-        if (m.kind === KIND.NPC && !cast.has(m.charKey)) cast.set(m.charKey, { key: m.charKey, name: m.character, kind: KIND.NPC });
+        if (m.kind === KIND.NPC && !cast.has(m.charKey) && !removed.has(m.charKey)) cast.set(m.charKey, { key: m.charKey, name: m.character, kind: KIND.NPC });
     }
     return cast;
+}
+
+/** Characters taken out of this chat's memories with "Remove": they get no new ones. */
+function removedChars() {
+    return getStore()?.removedChars || [];
+}
+
+function removedKeys() {
+    return new Set(removedChars().map(r => r.key));
+}
+
+/** A name the memory model wrote that belongs to a removed character. */
+function isRemovedName(n) {
+    return removedChars().some(r => norm(r.name) === n || (r.kind === KIND.CARD && norm(r.name).split(' ')[0] === n));
 }
 
 function resolveCharacter(name, cast) {
@@ -1055,6 +1073,8 @@ function resolveCharacter(name, cast) {
     if (IGNORED_NAMES.has(n)) return null;
     // Narrator cards never get memories, even if the model names them.
     if (getCards().some(c => c.excluded && (norm(c.name) === n || norm(c.name).split(' ')[0] === n))) return null;
+    // Removed from this chat: no new memories, even when messages are read again.
+    if (isRemovedName(n)) return null;
     const list = [...cast.values()];
     let hit = list.find(c => norm(c.name) === n);
     if (!hit) hit = list.find(c => c.kind === KIND.CARD && norm(c.name).split(' ')[0] === n.split(' ')[0] && n.length > 2);
@@ -1114,7 +1134,11 @@ function castBlock(cast, passage) {
     for (const c of getCards()) {
         if (c.excluded) lines.push(`- ${c.name} (narrator or storyteller; does not get memories)`);
     }
-    if (!getSettings().trackUser) lines.push(`- ${userName()} (the user's character; does not get memories)`);
+    for (const r of removedChars()) {
+        if (r.kind !== KIND.NPC || mentions(passage, r.name)) lines.push(`- ${r.name} (does not get memories)`);
+    }
+    const userKey = `user:${norm(userName())}`;
+    if (!cast.has(userKey) && !removedKeys().has(userKey)) lines.push(`- ${userName()} (the user's character; does not get memories)`);
     return lines.join('\n');
 }
 
@@ -2313,6 +2337,7 @@ async function saveAdd(form) {
         if (!name) { toastr.info('Give the new side character a name.', TITLE); return; }
         const n = norm(name);
         if (getCards().some(x => x.excluded && norm(x.name) === n)) { toastr.info(`${name} is set as a narrator and keeps no memories.`, TITLE); return; }
+        if (isRemovedName(n)) { toastr.info(`${name} was removed from this chat. Add them again under Characters first.`, TITLE, { timeOut: 5000 }); return; }
         c = cast.find(x => norm(x.name) === n) || { key: `npc:${n}`, name: name.slice(0, 40), kind: KIND.NPC };
     } else {
         c = cast.find(x => x.key === key) || null;
@@ -3277,6 +3302,152 @@ function updateUI() {
     uiTimer = setTimeout(renderStatus, 150);
 }
 
+// ─── Characters with memories ────────────────────────────────────────
+
+const KIND_LABEL = { [KIND.CARD]: 'card', [KIND.NPC]: 'side character', [KIND.USER]: 'you' };
+
+/** Everyone with memories in this chat, and everyone added by hand, with their counts. */
+function charListRows(data) {
+    const rows = new Map();
+    const removed = removedKeys();
+    for (const e of ourEntries(data)) {
+        const m = e.memClusters;
+        if (!rows.has(m.charKey)) rows.set(m.charKey, { key: m.charKey, name: m.character, kind: m.kind, count: 0, overview: false });
+        rows.get(m.charKey).count++;
+    }
+    for (const e of digestEntries(data)) {
+        const r = rows.get(e.memClusters.charKey);
+        if (r) r.overview = true;
+    }
+    for (const c of getStore()?.addedChars || []) {
+        if (!rows.has(c.key) && !removed.has(c.key)) rows.set(c.key, { key: c.key, name: c.name, kind: c.kind, count: 0, overview: false });
+    }
+    for (const r of rows.values()) r.added = (getStore()?.addedChars || []).some(c => c.key === r.key && !c.kept);
+    const rank = { [KIND.CARD]: 0, [KIND.USER]: 1, [KIND.NPC]: 2 };
+    return [...rows.values()].sort((a, b) => (rank[a.kind] ?? 3) - (rank[b.kind] ?? 3) || a.name.localeCompare(b.name));
+}
+
+function renderCharList(data) {
+    const box = $('#mc_char_list');
+    if (!box.length) return;
+    if (!hasChat()) { box.html('<small>Open a chat to see who has memories.</small>'); $('#mc_add_char').prop('disabled', true); return; }
+    $('#mc_add_char').prop('disabled', false);
+    const open = new Set(box.find('details.mc-cm[open]').map((_, el) => el.dataset.key).get());
+    const rows = charListRows(data);
+    const removed = removedChars();
+    box.html((rows.length ? rows.map(r => `
+        <details class="mc-cm" data-key="${escapeHtml(r.key)}" ${open.has(r.key) ? 'open' : ''}>
+            <summary title="Settings for ${escapeHtml(r.name)}">
+                <span class="mc-cm-name"><b>${escapeHtml(r.name)}</b> <small>${KIND_LABEL[r.kind] || ''}${r.added ? ' · added' : ''}</small></span>
+                <span class="mc-cm-count">${r.count} ${r.count === 1 ? 'memory' : 'memories'}</span>
+                <i class="fa-solid fa-gear mc-cm-gear" aria-hidden="true"></i>
+            </summary>
+            <div class="mc-cm-body">
+                <button class="menu_button mc-cm-clear" ${r.count || r.overview ? '' : 'disabled'} title="Delete all of ${escapeHtml(r.name)}'s memories and keep ${escapeHtml(r.name)} in this list"><i class="fa-solid fa-eraser"></i> Clear all memories</button>
+                <button class="menu_button mc-cm-remove" title="Delete ${escapeHtml(r.name)}'s memories and stop saving new ones in this chat"><i class="fa-solid fa-user-minus"></i> Remove</button>
+            </div>
+        </details>`).join('') : '<small>No character has memories in this chat yet.</small>') +
+        (removed.length ? `<small class="mc-cm-removed">Removed from this chat, so they get no new memories: ${removed.map(r => `<b>${escapeHtml(r.name)}</b>`).join(', ')}. Add one again to bring them back.</small>` : ''));
+}
+
+async function charListTarget(key) {
+    const store = getStore();
+    const data = store?.bookName && Lore.bookExists(store.bookName) ? await Lore.loadBook(store.bookName) : null;
+    const row = charListRows(data).find(r => r.key === key);
+    return { store, data, row };
+}
+
+/** Deletes every memory and the overview of one character, and its vectors. */
+async function deleteCharMemories(store, key) {
+    if (store.bookName && Lore.bookExists(store.bookName)) {
+        await Lore.mutateBook(store.bookName, (d) => {
+            for (const e of ourEntries(d)) if (e.memClusters.charKey === key) delete d.entries[e.uid];
+            for (const e of digestEntries(d)) if (e.memClusters.charKey === key) delete d.entries[e.uid];
+        });
+    }
+    await Vec.purgeCollection(getSettings(), collectionKey(key)).catch(() => {});
+}
+
+function countText(r) {
+    return `${r.count} ${r.count === 1 ? 'memory' : 'memories'}${r.overview ? ' and the overview' : ''}`;
+}
+
+async function clearCharMemories(key) {
+    const { store, row } = await charListTarget(key);
+    if (!store || !row) { updateUI(); return; }
+    const ctx = SillyTavern.getContext();
+    const name = escapeHtml(row.name);
+    const ok = await ctx.callGenericPopup(`<h3>Clear all of ${name}'s memories?</h3>
+        <p>This deletes ${countText(row)} of <b>${name}</b> from this chat's lorebook.</p>
+        <p>${name} stays in the list and gets new memories from messages read after this. Their storylines and dates elsewhere are kept.</p>
+        <p class="mc-warning"><i class="fa-solid fa-triangle-exclamation"></i> This can't be undone. If messages that were already read are read again (after an edit, a swipe or a rebuild), memories from them may come back.</p>`,
+        ctx.POPUP_TYPE.CONFIRM, '', { okButton: 'Clear all', cancelButton: 'Keep' });
+    if (!ok) return;
+    await deleteCharMemories(store, key);
+    // A side character with no memories would drop out of the list: keep them, since they stay tracked.
+    if (row.kind !== KIND.CARD && !(store.addedChars || []).some(c => c.key === key)) {
+        store.addedChars = [...(store.addedChars || []), { key, name: row.name, kind: row.kind, kept: true }];
+    }
+    await saveStore();
+    toastr.success(`Cleared ${countText(row)} of ${row.name}.`, TITLE, { timeOut: 4000 });
+    updateUI();
+}
+
+async function removeCharacter(key) {
+    const { store, row } = await charListTarget(key);
+    if (!store || !row) { updateUI(); return; }
+    const ctx = SillyTavern.getContext();
+    const name = escapeHtml(row.name);
+    const ok = await ctx.callGenericPopup(`<h3>Remove ${name}?</h3>
+        <p>This deletes ${countText(row)} of <b>${name}</b> from this chat's lorebook, and ${name} gets no new memories in this chat, even when messages are read again. ${row.kind === KIND.CARD ? 'The card itself is not changed, and other chats are not affected.' : 'Other chats are not affected.'}</p>
+        <p>To bring ${name} back, use "Add a character" with the same name. Memories deleted now don't come back by themselves.</p>
+        <p class="mc-warning"><i class="fa-solid fa-triangle-exclamation"></i> This can't be undone.</p>`,
+        ctx.POPUP_TYPE.CONFIRM, '', { okButton: 'Remove', cancelButton: 'Keep' });
+    if (!ok) return;
+    await deleteCharMemories(store, key);
+    store.addedChars = (store.addedChars || []).filter(c => c.key !== key);
+    store.removedChars = [...(store.removedChars || []).filter(r => r.key !== key), { key, name: row.name, kind: row.kind }];
+    await saveStore();
+    toastr.success(`Removed ${row.name} from this chat's memories${row.count ? ` and deleted ${countText(row)}` : ''}.`, TITLE, { timeOut: 4000 });
+    updateUI();
+}
+
+async function addCharacter() {
+    if (!hasChat()) { toastr.info('Open a chat first.', TITLE); return; }
+    const store = getStore();
+    const ctx = SillyTavern.getContext();
+    const removed = removedChars();
+    const input = await ctx.callGenericPopup(`<h3>Add a character</h3>
+        <p>Name of a character who should get memories in this chat. They are told to the memory model with the rest of the cast, so new messages give them memories, even when side characters aren't tracked. You can also write memories for them yourself with "Add a memory".</p>
+        ${removed.length ? `<p>Removed from this chat: ${removed.map(r => `<b>${escapeHtml(r.name)}</b>`).join(', ')}. Type one of these names to bring them back.</p>` : ''}`,
+        ctx.POPUP_TYPE.INPUT, '', { okButton: 'Add', cancelButton: 'Cancel' });
+    const name = String(input ?? '').trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!name) return;
+    const n = norm(name);
+    if (!n || !/\p{L}/u.test(n)) { toastr.info('Give the character a name with letters in it.', TITLE); return; }
+
+    const back = removed.find(r => norm(r.name) === n);
+    if (back) {
+        store.removedChars = removed.filter(r => r !== back);
+        if (back.kind !== KIND.CARD) store.addedChars = [...(store.addedChars || []).filter(c => c.key !== back.key), { key: back.key, name: back.name, kind: back.kind }];
+        await saveStore();
+        toastr.success(`${back.name} is back and gets memories from new messages again.`, TITLE, { timeOut: 4000 });
+        updateUI();
+        return;
+    }
+    const card = getCards().find(c => norm(c.name) === n);
+    if (card?.excluded) { toastr.info(`${card.name} is set as a narrator. Tick "Save memories for ${card.name}" above to give them memories.`, TITLE, { timeOut: 6000 }); return; }
+    const data = store.bookName && Lore.bookExists(store.bookName) ? await Lore.loadBook(store.bookName) : null;
+    const listed = charListRows(data).find(r => norm(r.name) === n) || [...knownCast(data).values()].find(c => norm(c.name) === n);
+    if (listed) { toastr.info(`${listed.name} already gets memories in this chat.`, TITLE); return; }
+    const kind = n === norm(userName()) ? KIND.USER : KIND.NPC;
+    const key = `${kind === KIND.USER ? 'user' : 'npc'}:${n}`;
+    store.addedChars = [...(store.addedChars || []).filter(c => c.key !== key), { key, name, kind }];
+    await saveStore();
+    toastr.success(`Added ${name}. New messages can give ${name} memories.`, TITLE, { timeOut: 4000 });
+    updateUI();
+}
+
 function renderCardToggles() {
     const box = $('#mc_card_toggles');
     if (!box.length) return;
@@ -3306,6 +3477,7 @@ async function renderStatus() {
     if (!hasChat()) {
         status.text('Open a chat to see its memories.');
         browser.empty();
+        renderCharList(null);
         renderThreads(null);
         return;
     }
@@ -3316,6 +3488,7 @@ async function renderStatus() {
     let data = null;
     if (store.bookName && Lore.bookExists(store.bookName)) data = await Lore.loadBook(store.bookName);
     const entries = ourEntries(data);
+    renderCharList(data);
     const groups = new Map();
     for (const e of entries) {
         if (!passesFilter(e)) continue;
@@ -3638,6 +3811,9 @@ function bindUI() {
         updateUI();
     });
 
+    $(document).on('click', '#mc_char_list .mc-cm-clear', function () { clearCharMemories(this.closest('.mc-cm').dataset.key); });
+    $(document).on('click', '#mc_char_list .mc-cm-remove', function () { removeCharacter(this.closest('.mc-cm').dataset.key); });
+    $(document).on('click', '#mc_add_char', () => addCharacter());
     $(document).on('change', '#mc_card_toggles .mc-card-toggle', function () {
         const s = getSettings();
         const f = this.dataset.filter;
