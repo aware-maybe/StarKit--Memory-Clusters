@@ -633,13 +633,14 @@ body.smc-space-age-panels .memory-clusters-settings .mc-add { color: var(--sa-in
 
 /* date badges: small gold pills */
 body.smc-space-age-panels .memory-clusters-settings .mc-date {
-    color: var(--sa-bg);
+    color: #fffaf0;
     background: var(--sa-gold);
     border: 0;
     border-radius: 999px;
     padding: 0 7px;
     font-weight: 700;
     opacity: 1;
+    text-shadow: var(--sa-on-accent-shadow, 0 1px 2px rgba(0, 0, 0, .55)) !important;
 }
 body.smc-space-age-panels .memory-clusters-settings .mc-date.mc-date-guess {
     color: var(--sa-gold);
@@ -732,6 +733,7 @@ body.smc-arcade-panels .memory-clusters-settings {
         linear-gradient(#39f5d0 0 0) left 10px / 100% 2px no-repeat;
     --sa-primary: linear-gradient(180deg, #10957d, #0b7a66);
     --sa-btn-shadow: 3px 3px 0 #000;
+    --sa-on-accent-shadow: 1px 1px 0 #0b0620, -1px -1px 0 #0b0620, 1px -1px 0 #0b0620, -1px 1px 0 #0b0620;
     --sa-panel-shadow: 0 0 0 2px #000, 6px 6px 0 #000, 0 0 40px rgba(57, 245, 208, .14);
 }
 
@@ -808,7 +810,7 @@ body.smc-arcade-panels .memory-clusters-settings details.mc-cm[open] { border-co
 body.smc-arcade-panels .memory-clusters-settings .mc-cm-name b { color: #ffe14d; }
 body.smc-arcade-panels .memory-clusters-settings .mc-cm-gear { color: #39f5d0; }
 body.smc-arcade-panels .memory-clusters-settings .mc-cm-body .mc-cm-remove { color: #ff4fd8; }
-body.smc-arcade-panels .memory-clusters-settings .mc-date { color: #0b0620; }
+body.smc-arcade-panels .memory-clusters-settings .mc-date { color: #ffffff; text-shadow: var(--sa-on-accent-shadow, 0 1px 2px rgba(0, 0, 0, .55)) !important; }
 body.smc-arcade-panels .memory-clusters-settings details.mc-char li.mc-picked,
 body.smc-arcade-panels .memory-clusters-settings .mc-browser ul.mc-flat li.mc-picked { box-shadow: inset 4px 0 0 #39f5d0, 0 0 14px rgba(57, 245, 208, .18); }
 body.smc-arcade-panels .memory-clusters-settings :is(select, .text_pole, textarea):focus { box-shadow: 0 0 0 1px #39f5d0, 0 0 14px rgba(57, 245, 208, .3); }

@@ -1,5 +1,6 @@
-# 💫Starkit Memory Clusters
+# 💫Starkit Memory Clusters ⚠️Testing branch
 
+⚠️This is the branch i test on. may not be stable and updates frequently. so like... dont use it unless you want notifs everytime you open sillytavern⚠️
 ```
 https://github.com/aware-maybe/StarKit--Memory-Clusters
 ```
