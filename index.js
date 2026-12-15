@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '2.2.0';
+const VERSION = '2.2.1';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
