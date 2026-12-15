@@ -1184,13 +1184,11 @@ function resolveCharacter(name, cast) {
     return c;
 }
 
+/** Is this name (or its first word) in the text, as whole words? Uses the browser's word splitter, so it works without spaces too. */
 function mentions(text, name) {
-    const n = norm(name);
-    if (!n) return false;
-    const first = n.split(' ')[0];
-    const hay = norm(text);
-    const re = (w) => new RegExp(`(^|[^\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'u');
-    return re(n).test(hay) || (first.length > 2 && re(first).test(hay));
+    const found = Smart.makeMentionMatcher(text);
+    const first = Smart.words(name)[0] || '';
+    return found(name) || (first.length > 2 && found(first));
 }
 
 /** What each relevant character already knows, for de-duplication. */

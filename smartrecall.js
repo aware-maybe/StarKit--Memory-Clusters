@@ -92,10 +92,12 @@ export function tokenize(text) {
 
 /** Matcher for "does this name appear in the text" (whole words, accent-insensitive, any language). */
 export function makeMentionMatcher(text) {
-    const hay = ` ${words(normText(text)).join(' ')} `;
+    // "Gorin's" counts as Gorin.
+    const plain = (t) => words(normText(t)).map(w => w.replace(/['’]s$/, '')).join(' ');
+    const hay = ` ${plain(text)} `;
     const cache = new Map();
     return (name) => {
-        const n = words(normText(name)).join(' ');
+        const n = plain(name);
         if (!n || (n.length < 2 && tooShort(n))) return false;
         if (!cache.has(n)) cache.set(n, hay.includes(` ${n} `));
         return cache.get(n);
