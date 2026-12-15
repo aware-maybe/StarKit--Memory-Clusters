@@ -74,6 +74,9 @@ const IGNORED_NAMES = new Set(['', 'everyone', 'all', 'narrator', 'unknown', 'no
 
 const DEFAULT_SYSTEM_PROMPT =
     'You are a meticulous continuity tracker for an interactive story. You record what each character knows, ' +
+    'strictly from that character\'s own point of view. You reply with valid JSON only.';
+const LEGACY_SYSTEM_PROMPT_V1 =
+    'You are a meticulous continuity tracker for an interactive story. You record what each character knows, ' +
     'strictly from that character\'s own point of view. You reply with valid JSON only: no preamble, no commentary, no markdown.';
 
 const DEFAULT_EXTRACT_PROMPT = `<cast>
@@ -410,6 +413,7 @@ function getSettings() {
     if (s.consolidatePrompt === LEGACY_CONSOLIDATE_PROMPT_V1 || s.consolidatePrompt === LEGACY_CONSOLIDATE_PROMPT_V2) s.consolidatePrompt = DEFAULT_CONSOLIDATE_PROMPT;
     if (s.injectTemplate === LEGACY_INJECT_TEMPLATE_V1 || s.injectTemplate === LEGACY_INJECT_TEMPLATE_V2) s.injectTemplate = DEFAULT_INJECT_TEMPLATE;
     if (s.regroupPrompt === LEGACY_REGROUP_PROMPT_V1) s.regroupPrompt = DEFAULT_REGROUP_PROMPT;
+    if (s.systemPrompt === LEGACY_SYSTEM_PROMPT_V1) s.systemPrompt = DEFAULT_SYSTEM_PROMPT;
     // The backlog question moved from more than 20 replies to more than 15 (2.6.1), once.
     if (!s.backlogPromptMoved) { if (Number(s.backlogPromptTurns) === 20) s.backlogPromptTurns = 15; s.backlogPromptMoved = true; }
     if (!Array.isArray(s.excludedCards)) s.excludedCards = [];
