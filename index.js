@@ -294,7 +294,7 @@ const defaultSettings = Object.freeze({
     maxTurnsPerBatch: 4,        // replies sent to the LLM in one request
     catchUpTurnsPerBatch: 12,   // replies per request when catching up on a backlog or rebuilding
     updateDelaySeconds: 0,      // extra wait after a reply before processing
-    backlogPromptTurns: 20,     // ask before catching up on more than this many replies
+    backlogPromptTurns: 15,     // ask before catching up on more than this many replies
     includeHidden: false,       // read messages hidden with /hide too
     quiet: false,
     debug: false,
@@ -410,6 +410,8 @@ function getSettings() {
     if (s.consolidatePrompt === LEGACY_CONSOLIDATE_PROMPT_V1 || s.consolidatePrompt === LEGACY_CONSOLIDATE_PROMPT_V2) s.consolidatePrompt = DEFAULT_CONSOLIDATE_PROMPT;
     if (s.injectTemplate === LEGACY_INJECT_TEMPLATE_V1 || s.injectTemplate === LEGACY_INJECT_TEMPLATE_V2) s.injectTemplate = DEFAULT_INJECT_TEMPLATE;
     if (s.regroupPrompt === LEGACY_REGROUP_PROMPT_V1) s.regroupPrompt = DEFAULT_REGROUP_PROMPT;
+    // The backlog question moved from more than 20 replies to more than 15 (2.6.1), once.
+    if (!s.backlogPromptMoved) { if (Number(s.backlogPromptTurns) === 20) s.backlogPromptTurns = 15; s.backlogPromptMoved = true; }
     if (!Array.isArray(s.excludedCards)) s.excludedCards = [];
     if (!Array.isArray(s.ownBooks)) s.ownBooks = [];
     return s;
@@ -1967,27 +1969,59 @@ function catchUpSize(batches) {
 let rerunWanted = false;
 const backlogDeferred = new Set();
 
+/**
+ * Popup with a "replies per request" field and a live request count. Returns
+ * { result, size }: the button pressed (Popup result) and the size entered.
+ * The size is remembered as the catch-up size, so the next question starts there.
+ */
+async function askWithBatchSize(intro, turns, buttons) {
+    const ctx = SillyTavern.getContext();
+    const s = getSettings();
+    let size = Math.max(1, Math.min(50, Number(s.catchUpTurnsPerBatch) || Number(s.maxTurnsPerBatch) || 4));
+    const requests = (n) => Math.max(1, Math.ceil(turns / n));
+    const html = `<h3>${TITLE}</h3>${intro}
+        <label for="mc_bl_size"><b>Replies per request</b></label>
+        <input id="mc_bl_size" class="text_pole" type="number" min="1" max="50" value="${size}" style="max-width: 8em;">
+        <p><small>Bigger batches mean fewer requests, so it's faster. Smaller ones let the memory model catch more small details. This takes about <b id="mc_bl_requests">${requests(size)}</b> requests.</small></p>`;
+    const shown = ctx.callGenericPopup(html, ctx.POPUP_TYPE.TEXT, '', buttons);
+    const input = document.getElementById('mc_bl_size');
+    input?.addEventListener('input', () => {
+        const n = Math.round(Number(input.value));
+        if (n >= 1 && n <= 50) {
+            size = n;
+            const out = document.getElementById('mc_bl_requests');
+            if (out) out.textContent = String(requests(n));
+        }
+    });
+    const result = await shown;
+    if (s.catchUpTurnsPerBatch !== size) { s.catchUpTurnsPerBatch = size; ctx.saveSettingsDebounced(); $('#mc_settings [data-setting="catchUpTurnsPerBatch"]').val(size); }
+    return { result, size };
+}
+
+/** Ask what to do with a backlog. Returns { choice: 'all' | 'skip' | 'later', size }. */
 async function askBacklog(turns) {
     const ctx = SillyTavern.getContext();
-    const html = `<h3>${TITLE}</h3><p>This chat has <b>${turns}</b> replies that have not been read for memories yet. Reading them takes about <b>${Math.ceil(turns / catchUpSize(Math.ceil(turns / Math.max(1, Number(getSettings().maxTurnsPerBatch) || 1))))}</b> requests to the memory model.</p>`;
     try {
-        const r = await ctx.callGenericPopup(html, ctx.POPUP_TYPE.TEXT, '', {
-            okButton: 'Read all now',
-            cancelButton: 'Not now',
-            customButtons: [{ text: 'Skip history, start from here', result: 2, appendAtEnd: true }],
-        });
-        if (r === ctx.POPUP_RESULT.AFFIRMATIVE || r === 1) return 'all';
-        if (r === 2) return 'skip';
-        return 'later';
+        const { result, size } = await askWithBatchSize(
+            `<p>This chat has <b>${turns}</b> replies that have not been read for memories yet. Do you want to read them now?</p>`,
+            turns,
+            {
+                okButton: 'Read all now',
+                cancelButton: 'Not now',
+                customButtons: [{ text: 'Skip history, start from here', result: 2, appendAtEnd: true }],
+            });
+        if (result === ctx.POPUP_RESULT.AFFIRMATIVE || result === 1) return { choice: 'all', size };
+        if (result === 2) return { choice: 'skip', size };
+        return { choice: 'later', size };
     } catch {
-        return window.confirm(`${TITLE}: read ${turns} unread replies for memories now?`) ? 'all' : 'later';
+        return { choice: window.confirm(`${TITLE}: read ${turns} unread replies for memories now?`) ? 'all' : 'later', size: 0 };
     }
 }
 
 /**
  * Process waiting work. force: ignore the turn threshold and backlog question.
  */
-async function runUpdate({ force = false } = {}) {
+async function runUpdate({ force = false, per: chosenPer = 0 } = {}) {
     const s = getSettings();
     if (!s.enabled || !hasChat()) return;
     if (s.paused && !force) return;
@@ -2005,10 +2039,12 @@ async function runUpdate({ force = false } = {}) {
         const hasGaps = plan.ranges.some(r => r.gap);
         if (!force && !hasGaps && plan.tailTurns < Math.max(1, Number(s.turnsPerUpdate) || 1)) return;
 
-        if (!force && plan.tailTurns > Number(s.backlogPromptTurns) && store.backlog !== 'done') {
+        // A backlog is asked about every time one builds up (unless put off this session).
+        if (!force && plan.tailTurns > Number(s.backlogPromptTurns)) {
             if (backlogDeferred.has(chatId)) return;
-            const choice = await askBacklog(plan.tailTurns);
+            const { choice, size } = await askBacklog(plan.tailTurns);
             if (choice === 'later') { backlogDeferred.add(chatId); return; }
+            if (size) chosenPer = size;
             if (choice === 'all') offerAfter = true;
             if (choice === 'skip') {
                 const tail = plan.ranges.filter(r => !r.gap);
@@ -2021,9 +2057,10 @@ async function runUpdate({ force = false } = {}) {
 
         let done = 0, failed = false;
         // Catching up: bigger batches, and merging, overviews and vectors once at the end.
-        if (plan.ranges.length >= TUNING.catchUpBatches) {
-            const per = catchUpSize(plan.ranges.length);
-            if (per > (Number(s.maxTurnsPerBatch) || 1)) plan = planWork({ includeHeld: force, per });
+        // A size picked in the backlog or rebuild question is used as it is.
+        if (chosenPer || plan.ranges.length >= TUNING.catchUpBatches) {
+            const per = chosenPer || catchUpSize(plan.ranges.length);
+            if (per !== (Number(s.maxTurnsPerBatch) || 1)) plan = planWork({ includeHeld: force, per });
             catchUp = { touched: new Set() };
             log(`Catching up: ${plan.ranges.length} batches of up to ${per} replies`);
         }
@@ -2309,8 +2346,18 @@ async function rebuildChat() {
     const store = getStore();
     if (!store) return;
     const ctx = SillyTavern.getContext();
-    const ok = await ctx.callGenericPopup(`<h3>${TITLE}</h3><p>Delete every memory this extension wrote for this chat and read the whole chat again?</p>`, ctx.POPUP_TYPE.CONFIRM);
-    if (!ok) return;
+    const replies = (ctx.chat || []).filter(isReply).length;
+    let size = 0;
+    try {
+        const r = await askWithBatchSize(
+            `<p>Delete every memory this extension wrote for this chat and read the whole chat again? It has <b>${replies}</b> replies.</p>`,
+            replies,
+            { okButton: 'Rebuild', cancelButton: 'Cancel' });
+        if (!(r.result === ctx.POPUP_RESULT.AFFIRMATIVE || r.result === 1)) return;
+        size = r.size;
+    } catch {
+        if (!window.confirm(`${TITLE}: delete this chat's memories and read the whole chat again?`)) return;
+    }
     if (store.bookName && Lore.bookExists(store.bookName)) {
         const ids = new Set(store.batches.map(b => b.id));
         const data = await Lore.loadBook(store.bookName);
@@ -2326,7 +2373,7 @@ async function rebuildChat() {
     store.backlog = 'done';
     await saveStore();
     updateUI();
-    await runUpdate({ force: true });
+    await runUpdate({ force: true, per: size });
     await offerRegroup();
 }
 

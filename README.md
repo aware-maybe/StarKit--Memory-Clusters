@@ -29,7 +29,7 @@ Every character card in the chat gets memories, and so does every member of a gr
 Install the extension and open a chat. Under "Memory model connection", pick which model writes the memories. "Main API" uses the one you already chat with, which is the easiest way to start. Press "Test memory model" to check that it works.
 
 
-Then just chat. After a few replies, memories start to appear in the panel under "Memories in this chat". Press "Update now" if you don't want to wait. If you open an old chat that already has many messages, you are asked whether to read them all, skip them and start from here, or decide later.
+Then just chat. After a few replies, memories start to appear in the panel under "Memories in this chat". Press "Update now" if you don't want to wait. If more than 15 replies are waiting to be read, like in an old chat, you are asked whether to read them all, skip them and start from here, or decide later. You also pick how many replies go in each request. It shows how many requests that takes.
 
 **⚠️ If you are using TauriTavern or get the following error please switch recall method to "Smart"(recommended) or "Lorebook". If you are not sure how check section "recall method"**
 
@@ -73,7 +73,7 @@ Memories are shown in story order. That means where they happened in the chat, n
 
 **Selecting many.** "Select" adds a checkbox to every memory. Tick the ones you want. To pick a whole run of memories, tick the first one and hold Shift while you tick the last one, or press "Select range" and tap the first one and then the last one. Then you can give them all a storyline or a date at once.
 
-"Preview recall" shows exactly what the current character would remember right now. "Rebuild" deletes this chat's memories and reads the whole chat again from the start.
+"Preview recall" shows exactly what the current character would remember right now. "Rebuild" deletes this chat's memories and reads the whole chat again from the start. It asks first, and you pick how many replies go in each request.
 
 ## 💫Characters
 
