@@ -1387,6 +1387,7 @@ function latestDateBefore(data, index) {
 }
 
 function insertBatch(store, batch) {
+    if (store.cutTail && batch.start <= store.cutTail.end && batch.end >= store.cutTail.start) delete store.cutTail;
     store.batches.push(batch);
     store.batches.sort((a, b) => a.start - b.start);
     invalidateOrder();
@@ -1690,10 +1691,17 @@ function locate(cur, hashes, hint, from) {
  * the next update reads again. Returns the number of batches undone.
  */
 async function verifyHistory() {
+    // A branch that ends inside a read batch: that batch is undone with the rest, and the
+    // part still in the branch is read again right away, so its memories stay.
+    const before = getStore();
+    const chatLen = SillyTavern.getContext().chat.length;
+    const cutBatch = before?.trimAfterEnd ? before.batches.find(b => b.start < chatLen && b.end >= chatLen) : null;
     const undone = await verifyBatches();
     const store = getStore();
+    if (store?.cutTail && store.cutTail.end >= chatLen) delete store.cutTail;
     if (store?.trimAfterEnd) {
-        const len = SillyTavern.getContext().chat.length;
+        const len = chatLen;
+        if (cutBatch) store.cutTail = { start: cutBatch.start, end: len - 1 };
         const removed = store.bookName && Lore.bookExists(store.bookName) && !store.sharedFork ? await trimAfterEnd(store.bookName, len) : 0;
         delete store.trimAfterEnd;
         if (store.skipBefore > len) store.skipBefore = len;
@@ -1850,6 +1858,12 @@ function planWork({ includeHeld = false } = {}) {
         if (b.end < cursor) continue;
         if (b.start > cursor) spans.push({ start: cursor, end: b.start - 1, gap: true });
         cursor = Math.max(cursor, b.end + 1);
+    }
+    // The kept part of a batch a branch cut in half is read now, even without a reply after it.
+    const cut = store.cutTail;
+    if (cut && cursor <= cut.end && cut.end < chat.length) {
+        spans.push({ start: cursor, end: cut.end, gap: true });
+        cursor = cut.end + 1;
     }
     if (cursor <= eligibleEnd) spans.push({ start: cursor, end: eligibleEnd, gap: false });
 
