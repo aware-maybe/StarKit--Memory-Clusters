@@ -50,7 +50,8 @@ const TUNING = Object.freeze({
     generationIdlePoll: 1_000,     // ms between "is ST still generating?" checks
     generationIdleSettle: 1_500,   // ms ST must stay idle before we start
     messageReceivedDelay: 500,
-    overviewBacklogBatches: 3, // with this many batches waiting, overviews are written once all are read
+    catchUpBatches: 3,        // with this many batches waiting, it is a catch-up (see catchUp)
+    catchUpMergeRounds: 30,   // most merge requests per character at the end of a catch-up
     verifyDelay: 800,              // debounce for edits / deletions / swipes
     recallTimeout: 20_000,         // ms before vector recall gives up and uses recent memories
     maxMemoryWords: 60,
@@ -291,6 +292,7 @@ const defaultSettings = Object.freeze({
     turnsPerUpdate: 2,          // process once this many new replies are waiting
     holdBackTurns: 1,           // leave the newest N replies alone (swipes, edits)
     maxTurnsPerBatch: 4,        // replies sent to the LLM in one request
+    catchUpTurnsPerBatch: 12,   // replies per request when catching up on a backlog or rebuilding
     updateDelaySeconds: 0,      // extra wait after a reply before processing
     backlogPromptTurns: 20,     // ask before catching up on more than this many replies
     includeHidden: false,       // read messages hidden with /hide too
@@ -1229,7 +1231,7 @@ async function buildKnownBlock(cast, data, passage) {
         if (c.kind !== KIND.CARD && !mentions(passage, c.name)) continue;
         const mine = entries.filter(e => e.memClusters.charKey === c.key).sort(byStoryOrder);
         let picked = mine.slice(-n);
-        if (n && mine.length > n && s.activation === ACTIVATION.VECTOR) {
+        if (n && mine.length > n && s.activation === ACTIVATION.VECTOR && !catchUp) {
             try {
                 const ranked = await Vec.rankItems(s, collectionKey(c.key), mine.map(e => ({ id: e.uid, text: entryMemory(e) })), passage.slice(-4000), Math.ceil(n / 2), 0);
                 const ids = new Set([...ranked.map(r => r.id), ...mine.slice(-Math.floor(n / 2)).map(e => e.uid)]);
@@ -1386,15 +1388,39 @@ async function processRange(start, end) {
     log(`Batch ${start}-${end}: ${added} memories for ${touched.size} characters`);
     if (added) notify('success', `${added} new ${added === 1 ? 'memory' : 'memories'} for ${[...touched].map(k => cast.get(k)?.name || k).join(', ')}.`, { timeOut: 3000 });
 
+    if (catchUp) {
+        for (const key of touched) catchUp.touched.add(key);
+        return true;
+    }
     for (const key of touched) {
         await maybeConsolidate(bookName, key).catch(e => console.warn(LOG, 'Consolidation failed:', e));
     }
     for (const key of touched) {
-        if (deferredDigests) { deferredDigests.add(key); continue; }
         await maybeUpdateDigest(bookName, key).catch(e => console.warn(LOG, 'Overview update failed:', e));
     }
     await indexCharacters(bookName, [...touched]);
     return true;
+}
+
+/**
+ * End of a catch-up: what each batch would have done, done once for every character
+ * that got memories. If the run stopped early, only the vectors are made, so recall
+ * finds the new memories; merging and overviews happen after the next batch.
+ */
+async function finishCatchUp(job, bookName, complete) {
+    if (!job?.touched.size || !bookName || !Lore.bookExists(bookName)) return;
+    const keys = [...job.touched];
+    if (complete) {
+        for (const key of keys) {
+            for (let i = 0; i < TUNING.catchUpMergeRounds; i++) {
+                const merged = await maybeConsolidate(bookName, key).catch(e => { console.warn(LOG, 'Consolidation failed:', e); return false; });
+                if (!merged) break;
+            }
+        }
+        for (const key of keys) await maybeUpdateDigest(bookName, key).catch(e => console.warn(LOG, 'Overview update failed:', e));
+    }
+    setStatus('Vectorizing new memories…');
+    await indexCharacters(bookName, keys);
 }
 
 /** The in-story date of the latest dated memory before this message index. */
@@ -1512,6 +1538,7 @@ async function maybeConsolidate(bookName, charKey) {
         }
     });
     notify('info', `Merged ${gone.size} of ${meta0.character}'s oldest memories into ${plan.length}.`);
+    return true;
 }
 
 /** Start and end of a date or a date range ("Day 1 – Day 3"). */
@@ -1865,7 +1892,7 @@ async function removeBatchEntries(bookName, batchIds) {
  * Returns { ranges: [{start,end,turns}], tailTurns, gapTurns }.
  * includeHeld: also read the held-back replies (manual "Update now").
  */
-function planWork({ includeHeld = false } = {}) {
+function planWork({ includeHeld = false, per: perOverride = 0 } = {}) {
     const s = getSettings();
     const store = getStore();
     const chat = SillyTavern.getContext().chat || [];
@@ -1893,7 +1920,7 @@ function planWork({ includeHeld = false } = {}) {
     if (cursor <= eligibleEnd) spans.push({ start: cursor, end: eligibleEnd, gap: false });
 
     // Split spans into batches of at most maxTurnsPerBatch replies
-    const per = Math.max(1, Number(s.maxTurnsPerBatch) || 1);
+    const per = Math.max(1, Number(perOverride || s.maxTurnsPerBatch) || 1);
     const ranges = [];
     let tailTurns = 0, gapTurns = 0;
     for (const sp of spans) {
@@ -1925,13 +1952,24 @@ function planWork({ includeHeld = false } = {}) {
 // ─── Runner ──────────────────────────────────────────────────────────
 
 let running = false;
-let deferredDigests = null;   // while a backlog is read: characters whose overview is checked at the end
+/**
+ * Set while catching up (a backlog or a rebuild): batches are bigger, and merging,
+ * overviews and vectors wait until every batch is read. { touched: Set of charKeys }
+ */
+let catchUp = null;
+
+/** Replies per request for a run that reads this many batches at the normal size. */
+function catchUpSize(batches) {
+    const s = getSettings();
+    const normal = Math.max(1, Number(s.maxTurnsPerBatch) || 1);
+    return batches >= TUNING.catchUpBatches ? Math.max(normal, Number(s.catchUpTurnsPerBatch) || normal) : normal;
+}
 let rerunWanted = false;
 const backlogDeferred = new Set();
 
 async function askBacklog(turns) {
     const ctx = SillyTavern.getContext();
-    const html = `<h3>${TITLE}</h3><p>This chat has <b>${turns}</b> replies that have not been read for memories yet. Reading them takes about <b>${Math.ceil(turns / Math.max(1, getSettings().maxTurnsPerBatch))}</b> requests to the memory model.</p>`;
+    const html = `<h3>${TITLE}</h3><p>This chat has <b>${turns}</b> replies that have not been read for memories yet. Reading them takes about <b>${Math.ceil(turns / catchUpSize(Math.ceil(turns / Math.max(1, Number(getSettings().maxTurnsPerBatch) || 1))))}</b> requests to the memory model.</p>`;
     try {
         const r = await ctx.callGenericPopup(html, ctx.POPUP_TYPE.TEXT, '', {
             okButton: 'Read all now',
@@ -1982,8 +2020,13 @@ async function runUpdate({ force = false } = {}) {
         }
 
         let done = 0, failed = false;
-        // A backlog: overviews are written once, after every batch is read, not after each one.
-        deferredDigests = plan.ranges.length >= TUNING.overviewBacklogBatches ? new Set() : null;
+        // Catching up: bigger batches, and merging, overviews and vectors once at the end.
+        if (plan.ranges.length >= TUNING.catchUpBatches) {
+            const per = catchUpSize(plan.ranges.length);
+            if (per > (Number(s.maxTurnsPerBatch) || 1)) plan = planWork({ includeHeld: force, per });
+            catchUp = { touched: new Set() };
+            log(`Catching up: ${plan.ranges.length} batches of up to ${per} replies`);
+        }
         for (const r of plan.ranges) {
             if (currentChatId() !== chatId || !getSettings().enabled) break;
             if (getSettings().paused && !force) break;
@@ -1992,21 +2035,21 @@ async function runUpdate({ force = false } = {}) {
             done++;
         }
         if (done > 1) notify('info', `Read ${done} batches for memories.`);
-        const waiting = deferredDigests;
-        deferredDigests = null;
-        // Stopped early: the overviews are checked again after the next batch is read.
-        if (waiting && !failed && done === plan.ranges.length && currentChatId() === chatId) {
-            const book = getStore()?.bookName;
-            for (const key of waiting) await maybeUpdateDigest(book, key).catch(e => console.warn(LOG, 'Overview update failed:', e));
-        }
+        const job = catchUp;
+        catchUp = null;
+        if (job && currentChatId() === chatId) await finishCatchUp(job, getStore()?.bookName, !failed && done === plan.ranges.length);
         if (!failed && currentChatId() === chatId) await refreshMissingDigests(getStore()?.bookName);
         if (failed) log('Stopped after a failed batch; will retry on the next update.');
     } catch (e) {
+        // Stopped while catching up: still vectorize what was read, so recall finds it.
+        const job = catchUp;
+        catchUp = null;
+        if (job && currentChatId() === chatId) await finishCatchUp(job, getStore()?.bookName, false).catch(err => console.warn(LOG, 'Vectorizing after stop failed:', err));
         if (e?.message === ABORTED) notify('warning', 'Memory update stopped.');
         else { console.error(LOG, e); toastr.error(`Memory update error: ${e?.message || e}`, TITLE); }
     } finally {
         running = false;
-        deferredDigests = null;
+        catchUp = null;
         setStatus('');
         updateButtons();
         updateUI();

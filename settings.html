@@ -242,6 +242,10 @@
                 <input class="text_pole" type="number" min="1" max="30" data-setting="maxTurnsPerBatch">
                 <small>How many replies (with the user messages between them) go to the memory model at once.</small>
 
+                <label>Replies per request when catching up</label>
+                <input class="text_pole" type="number" min="1" max="50" data-setting="catchUpTurnsPerBatch">
+                <small>Used when a lot of replies are waiting, like an old chat or a rebuild. Bigger batches mean fewer requests, so catching up is faster.</small>
+
                 <label>Delay after a reply (seconds)</label>
                 <input class="text_pole" type="number" min="0" max="600" data-setting="updateDelaySeconds">
                 <small>Updates always wait until SillyTavern has finished generating; this adds extra time on top.</small>

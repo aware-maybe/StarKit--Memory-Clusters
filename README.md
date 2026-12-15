@@ -139,7 +139,7 @@ If a merged memory came from messages that change, it is split back up and the m
 
 ## Other settings
 
-**Update frequency.** How many new replies to wait for before reading, how many of the newest replies to hold back so swipes don't cause re-reads, how many replies go to the memory model in one request, and how long to wait after a reply. Updates always wait until SillyTavern has finished writing a reply. These follow the approach of [Summaryception](https://github.com/Lodactio/Extension-Summaryception).
+**Update frequency.** How many new replies to wait for before reading, how many of the newest replies to hold back so swipes don't cause re-reads, how many replies go to the memory model in one request, and how long to wait after a reply. Updates always wait until SillyTavern has finished writing a reply. Catching up has its own size. When a lot of replies are waiting, like in an old chat or after a rebuild, 12 replies go in each request instead of 4, so there are fewer requests to wait for. While it catches up, merging, overviews and vectors wait until every message is read. Then each is done once. These follow the approach of [Summaryception](https://github.com/Lodactio/Extension-Summaryception).
 
 **Lorebook.** By default each chat gets its own lorebook, linked to the chat. You can change the start of its name, or use one shared lorebook instead. If a chat already has its own lorebook, memories are added to that one. You can also change how each entry's text is written, and the merge settings above.
 
