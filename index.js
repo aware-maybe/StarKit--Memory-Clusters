@@ -586,37 +586,58 @@ async function ensureChatBook() {
  * A branched or duplicated chat carries its parent's metadata (and its lorebook
  * binding). Give it its own copy of the book so the two timelines don't mix.
  */
+const forkFailNoticed = new Set();   // chats already told that their copy failed
+
 async function forkIfCopied() {
     const store = getStore();
     if (!store) return;
     const id = currentChatId();
     if (!store.chatId) { store.chatId = id; await saveStore(); return; }
-    if (store.chatId === id) return;
 
     const s = getSettings();
     const oldId = store.chatId;
     const oldBook = store.bookName;
-    store.chatId = id;
-    // A lorebook this extension made for the old chat is copied for the new one, even if
-    // its name no longer matches the old chat's (a renamed chat, an older prefix).
-    const ownBook = oldBook && Lore.bookExists(oldBook) && s.bookMode !== 'fixed'
+    const newBook = intendedBookName();
+    // A lorebook this extension made for another chat (the one this was branched from,
+    // or this chat before it was renamed). Checked on every open, not only when the
+    // chat id changes, so a branch whose copy failed before is put right later.
+    const otherChatsBook = s.bookMode !== 'fixed' && !!oldBook && oldBook !== newBook && Lore.bookExists(oldBook)
         && (oldBook === sanitizeBookName(`${s.bookPrefix || ''}${oldId}`) || isOwnBook(oldBook));
-    if (ownBook) {
-        const newBook = intendedBookName();
-        if (newBook !== oldBook) {
-            if (!Lore.bookExists(newBook)) await Lore.copyBook(oldBook, newBook);
-            rememberOwnBook(newBook);
-            store.bookName = newBook;
-            await Lore.bindToChat(newBook);
-            // A branch from an earlier message: memories from after it are removed from the copy.
-            store.trimAfterEnd = true;
-            notify('info', `New branch: copied its memories to "${newBook}".`);
-        }
-    } else if (oldBook) {
-        // Shared book: undoing batches here must not delete the parent chat's memories.
-        store.sharedFork = true;
+    if (store.chatId === id && !otherChatsBook) return;
+
+    if (!otherChatsBook) {
+        // Shared or fixed lorebook: undoing batches here must not delete the other chat's memories.
+        store.chatId = id;
+        if (oldBook) store.sharedFork = true;
+        await saveStore();
+        return;
     }
+
+    // Copy first, and only move this chat to the copy once it is saved. Until then the
+    // memories are left alone, so nothing is ever removed from the other chat's lorebook.
+    try {
+        const existing = Lore.bookExists(newBook) ? await Lore.loadBook(newBook) : null;
+        if (!existing || !ourEntries(existing).length) await Lore.copyBook(oldBook, newBook);
+        const copy = await Lore.loadBook(newBook);
+        if (!copy || (ourEntries(await Lore.loadBook(oldBook)).length && !ourEntries(copy).length)) throw new Error('the copy could not be read back');
+    } catch (e) {
+        console.error(LOG, `Could not copy "${oldBook}" to "${newBook}":`, e);
+        store.sharedFork = true;
+        if (forkFailNoticed.has(id)) return;
+        forkFailNoticed.add(id);
+        notify('error', `This chat uses the memories of another chat, and copying them for it failed: ${e?.message || e}. Its memories are left alone; it is tried again next time the chat opens.`, { timeOut: 10000 });
+        return;
+    }
+    log(`Fork: ${oldId} -> ${id}, copied "${oldBook}" to "${newBook}"`);
+    rememberOwnBook(newBook);
+    store.chatId = id;
+    store.bookName = newBook;
+    delete store.sharedFork;
+    await Lore.bindToChat(newBook);
+    // A branch from an earlier message: memories from after it are removed from the copy.
+    store.trimAfterEnd = true;
     await saveStore();
+    notify('info', `This chat now has its own memories: copied them to "${newBook}".`);
 }
 
 /** All memory entries this extension wrote in a book. */
