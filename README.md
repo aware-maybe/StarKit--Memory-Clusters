@@ -1,4 +1,4 @@
-# Starkit Memory Clusters
+# 💫Starkit Memory Clusters
 
 ```
 https://github.com/aware-maybe/StarKit--Memory-Clusters
@@ -6,7 +6,7 @@ https://github.com/aware-maybe/StarKit--Memory-Clusters
 
 To install it, open Extensions in SillyTavern, choose "Install extension", and paste the link above. The settings show up under Extensions as **Starkit Memory Clusters**. You can also install it from the Starkit Hangar (https://github.com/aware-maybe/Starkit-Hangar).
 
-## What it does
+## 💫What it does
 
 This extension gives each character in your chat their own memory. As you chat, it writes down what each character lives through, sees, hears, or is told. It saves these memories in a lorebook, one entry per memory.
 
@@ -14,7 +14,7 @@ Each character only remembers what they were really there for. If a character le
 
 Right before a character speaks, the extension picks the memories that matter most right now and adds them to the prompt. That way the character remembers the right things at the right time.
 
-## How it works
+## 💫How it works
 
 Every few replies, the extension sends the newest messages to a "memory model". This can be any AI model you choose, and it can be a different, cheaper one from the one you chat with. The memory model is also told who is in the scene and what each character already remembers, so it doesn't write the same thing twice.
 
@@ -22,19 +22,26 @@ The memory model sends back new memories. Each one is marked with the character 
 
 Every character card in the chat gets memories, and so does every member of a group chat. Side characters (NPCs) who are named in the story can get memories too. So can your own persona, if you turn that on.
 
-## Getting started
+## 💫Getting started
 
 Install the extension and open a chat. Under "Memory model connection", pick which model writes the memories. "Main API" uses the one you already chat with, which is the easiest way to start. Press "Test memory model" to check that it works.
 
+
 Then just chat. After a few replies, memories start to appear in the panel under "Memories in this chat". Press "Update now" if you don't want to wait. If you open an old chat that already has many messages, you are asked whether to read them all, skip them and start from here, or decide later.
 
-## Recall method: how memories get back into the prompt
+**⚠️ If you are using TauriTavern or get the following error please switch recall method to "Smart"(recommended) or "Lorebook". If you are not sure how check section "recall method"**
 
-"Recall" means picking which memories a character brings up before they speak. The "Recall method" section is the first one in the settings. It has one dropdown with three choices. When you pick one, only the settings for that method are shown. You can switch at any time, and the saved memories are updated to match.
+`Backend Error
+Vector request failed: Internal error: Local embedding task failed: task 4250 panicked with message "Cache directory 
+cannot be found"`
+
+## 💫Recall method: how memories get back into the prompt
+
+"Recall" is picking which memories are sent to the ai you are chatting with. The "Recall method" section is the first one in the settings. It has one dropdown with three choices. When you pick one, only the settings for that method are shown. You can switch at any time, and the saved memories are updated to match.
 
 **Vector** is the default. Every memory is turned into an "embedding", which is a list of numbers that captures what the memory means. Before a character speaks, their memories are compared to the last few messages, and the ones closest in meaning are picked. You choose where the embeddings come from. "SillyTavern local" runs on your SillyTavern server and needs no setup. "SillyTavern Vector Storage's source" uses whatever you set up in SillyTavern's own Vector Storage extension. "Ollama" and "OpenAI-compatible" call an embedding service directly, and the results are saved in your browser so each memory is only sent once. You also set how close a memory has to be to get picked.
 
-**Smart** needs no embeddings at all. It runs in your browser in a few milliseconds and sends no extra requests. It gives each memory a score from five things: how many words it shares with the recent messages, whether people, places or things from it are named in the scene (nicknames count too), whether its storyline is active right now, how important it is, and how new it is. You can change how much each one counts. It works best with memories the memory model wrote, because the model also notes each memory's importance, storyline, names and search words.
+**Smart** needs no embeddings at all. It runs in your browser in a few milliseconds and sends no extra requests. It gives each memory a score from five things: how many words it shares with the recent messages, whether people, places or things from it are named in the scene (nicknames count too), whether its storyline is active right now, how important it is, and how new it is. You can change how much each one counts. It works best with memories the memory model wrote, because the model also notes each memory's importance, storyline, names and search words.**This is the recommended method for TauriTavern**
 
 With Vector or Smart, only the speaking character's memories are used. In a group chat, each member only remembers their own past. Side characters who were just mentioned also get a short block of their own memories. The newest few memories are always included, and so are a character's most important ones (rated 9 or 10 out of 10 by default). That way a character never forgets a betrayal or a big secret just because nobody mentioned it this turn. In these two methods the lorebook entries are switched off for SillyTavern's World Info, so nothing is added twice. You can still read and edit them in the World Info editor.
 
@@ -42,7 +49,7 @@ Vector and Smart share a few more settings: how many memories are recalled, how 
 
 **Keyword** lets SillyTavern's World Info turn the entries on by keyword, like any other lorebook. A card character's entries only work for that character, so they can only bring up their own memories. A side character's entries turn on when their name comes up. With Keyword you can also make card characters' memories always on, mark the entries for SillyTavern's Vector Storage, and set where in the prompt the entries go.
 
-## The memory list
+## 💫The memory list
 
 The panel at the top shows which lorebook the chat uses, how many messages have been read, how many replies are waiting, and which storylines are active right now. Under "Memories in this chat" you see every memory.
 
@@ -62,7 +69,7 @@ Memories are shown in story order. That means where they happened in the chat, n
 
 "Preview recall" shows exactly what the current character would remember right now. "Rebuild" deletes this chat's memories and reads the whole chat again from the start.
 
-## Characters
+## 💫Characters
 
 The "Characters" section controls who gets memories.
 
@@ -74,13 +81,13 @@ The section lists everyone who has memories in this chat, with how many each one
 
 "Add a character" asks for a name and gives that character memories in this chat. This works even when side character tracking is off, so you can track only the side characters you choose. Type the name of someone you removed to bring them back. Their old memories don't come back, but they get new ones. Who you added and removed is saved with the chat.
 
-## Overviews
+## 💫Overviews
 
 Each character can keep an "overview". This is a short summary of everything they know: important facts, how they feel about others, promises, secrets, and things that aren't settled yet. It is sent every time they recall, so the character keeps the big picture even when the search misses something. With Keyword, it becomes a lorebook entry that is always on.
 
 The first overview is written once a character has 8 memories. It is rewritten after every 12 new ones. You can change both numbers. Each rewrite sends one request to the memory model. If memories are deleted or undone, the overview is written again so it doesn't keep a fact that is gone. If you edited the overview yourself, your version is kept and used as the starting point for the next rewrite.
 
-## Storylines
+##💫 Storylines
 
 Each memory belongs to a storyline, like "the vault heist" or "Alice and Bob's rivalry". The memory model is shown the storylines already in use, so it keeps using the same names. After each batch of messages, it also says which storylines are active. Smart recall gives a boost to memories from active storylines.
 
@@ -110,7 +117,7 @@ Turn on "New memories take the latest in-story date" and every new memory gets t
 
 **Sorting by date.** The second dropdown above the list switches from "Story order" to "By date". Memories are then listed under a heading for each date, with undated ones last. The date filter next to it shows just one date. You can change the order of the dates with the arrows in the "In-story dates" section, or press "Sort by number" to put Day 2 before Day 10.
 
-## Merging old memories
+##💫 Merging old memories
 
 When a character has lots of memories, the oldest ones are merged into fewer, fuller ones. By default this starts when a character has more than 60 memories, and their 20 oldest are merged. You can change both numbers in the Lorebook section, or turn merging off. Memories you wrote or edited yourself are never merged.
 
@@ -132,7 +139,7 @@ If a merged memory came from messages that change, it is split back up and the m
 
 **Prompts.** You can edit and reset every prompt the extension sends. If you never changed the reading prompt, it updates by itself when the extension does. If you changed it, reset it to get new features like importance and storylines.
 
-## Slash commands
+## 💫Slash commands
 
 `/memories-update` reads all unread messages now, including the ones held back.
 
@@ -144,7 +151,7 @@ If a merged memory came from messages that change, it is split back up and the m
 
 The extension works well on a phone in every look. Buttons and icons are big enough to tap with a thumb. Each memory takes two lines, with its text on top and its buttons below. The edit form stacks its boxes and keeps Save and Cancel in view. The memory list scrolls inside its own box. Dragging works by touch.
 
-## Good to know
+## 💫Good to know
 
 Group chats work. Each member is tracked on their own, and recall follows whoever is speaking.
 
@@ -152,10 +159,10 @@ How good the memories are depends on the memory model. A model that follows inst
 
 You need a recent SillyTavern (2025 or later).
 
-## Look
+## 💫Look
 
 This extension has three looks, like the rest of the Starkit family: Space Age (the default), Cosmic Arcade, and Classic, which follows your SillyTavern theme and is how the extension looked before version 2. Pick one in the Look box at the bottom of the settings, or in the Starkit Hangar to change every Starkit extension at once. The fonts are included in `fonts/` (SIL Open Font License, see `fonts/OFL.txt`).
 
-## License
+##💫 License
 
 AGPL-3.0. The connection code (`connectionutil.js`) is adapted from [Summaryception](https://github.com/Lodactio/Extension-Summaryception) by Lodactio, which is also AGPL-3.0, and the pacing, retry and timeout logic follows its design.
