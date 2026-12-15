@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '2.3.0';
+const VERSION = '2.3.1';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
@@ -4054,6 +4054,42 @@ async function applyHideBooks() {
     }
 }
 
+// ─── Testing branch tag ──────────────────────────────────────────────
+/*
+ * New things land on the "testing" branch first. When this copy was installed from
+ * that branch (by hand, or with the Starkit Hangar's alien switch), the settings
+ * header says so. On main nothing is shown, so this code can be merged as it is.
+ */
+function extensionFolder() {
+    try {
+        const parts = new URL(import.meta.url).pathname.split('/');
+        return decodeURIComponent(parts[parts.length - 2] || '');
+    } catch { return ''; }
+}
+
+async function installedBranch() {
+    const folder = extensionFolder();
+    if (!folder) return '';
+    const headers = SillyTavern.getContext().getRequestHeaders();
+    for (const global of [false, true]) {
+        try {
+            const r = await fetch('/api/extensions/version', { method: 'POST', headers, body: JSON.stringify({ extensionName: folder, global }) });
+            if (!r.ok) continue;
+            const data = await r.json();
+            return String(data?.currentBranchName || '');
+        } catch { /* try the other place */ }
+    }
+    return '';
+}
+
+async function showBranchTag() {
+    const branch = await installedBranch();
+    if (!/(^|\/)testing$/.test(branch)) return;
+    const title = $('#mc_settings > .inline-drawer > .inline-drawer-header > b').first();
+    if (!title.length || title.next('.mc-branch-tag').length) return;
+    title.after('<span class="mc-branch-tag" title="Installed from the testing branch. New things land here first, so it can break and updates often. Install from main for the stable version.">Testing</span>');
+}
+
 // ─── Starkit look ────────────────────────────────────────────────────
 /*
  * Three looks, shared by every Starkit extension: Space Age (the default), Cosmic Arcade,
@@ -4195,6 +4231,7 @@ function buildStarkitLookControls() {
         bindUI();
         loadSettingsIntoUI();
         updateButtons();
+        showBranchTag();
     } catch (e) {
         console.error(LOG, 'Could not load settings panel:', e);
     }

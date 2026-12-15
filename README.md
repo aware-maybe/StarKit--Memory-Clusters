@@ -1,11 +1,12 @@
-# 💫Starkit Memory Clusters ⚠️Testing branch
+# 💫Starkit Memory Clusters
 
-⚠️This is the branch i test on. may not be stable and updates frequently. so like... dont use it unless you want notifs everytime you open sillytavern⚠️
 ```
 https://github.com/aware-maybe/StarKit--Memory-Clusters
 ```
 
 To install it, open Extensions in SillyTavern, choose "Install extension", and paste the link above. The settings show up under Extensions as **Starkit Memory Clusters**. You can also install it from the Starkit Hangar (https://github.com/aware-maybe/Starkit-Hangar).
+
+⚠️ Install from the main branch. The testing branch is where I try new things first, so it may break and it updates a lot. Use it only if you're fine with an update notice almost every time you open SillyTavern. If you're on it, a "Testing" tag shows next to the name in the settings.
 
 ## 💫What it does
 

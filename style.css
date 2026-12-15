@@ -45,6 +45,22 @@
     .memory-clusters-settings details.mc-cm > summary { min-height: 40px; }
 }
 
+/* "Testing" next to the title when installed from the testing branch */
+.memory-clusters-settings .mc-branch-tag {
+    margin-left: 8px;
+    margin-right: auto;
+    padding: 0 7px;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    font-size: .75em;
+    font-weight: 700;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+    color: var(--warning, #e0a030);
+    white-space: nowrap;
+}
+.memory-clusters-settings .inline-drawer-header:has(.mc-branch-tag) > b { flex: 0 1 auto; }
+
 /* a heading inside a section, such as one recall method's own settings */
 .memory-clusters-settings .mc-subhead {
     margin-top: 12px;
@@ -490,6 +506,7 @@ body.smc-space-age-panels .memory-clusters-settings details.mc-cm[open] { border
 body.smc-space-age-panels .memory-clusters-settings .mc-cm-name b { color: var(--sa-gold); font-family: var(--sa-display); font-weight: 400; }
 body.smc-space-age-panels .memory-clusters-settings .mc-cm-gear { color: var(--sa-orange); }
 body.smc-space-age-panels .memory-clusters-settings .mc-cm-body .mc-cm-remove { color: #ff8a73; }
+body.smc-space-age-panels .memory-clusters-settings .mc-branch-tag { color: #fffaf0; background: var(--sa-red); border-color: var(--sa-red); font-family: var(--sa-mono); }
 /* labels above fields: small gold capitals */
 body.smc-space-age-panels .memory-clusters-settings label:not(.checkbox_label) {
     color: var(--sa-gold);
@@ -806,6 +823,7 @@ body.smc-arcade-panels .memory-clusters-settings .mc-subhead {
     text-transform: uppercase;
     letter-spacing: .05em;
 }
+body.smc-arcade-panels .memory-clusters-settings .mc-branch-tag { color: #ffe14d; background: #0b0620; text-shadow: none; box-shadow: 2px 2px 0 #ff4fd8; border-color: #ffe14d; font-family: "Starkit Silkscreen", var(--sa-display); border-radius: 0; }
 body.smc-arcade-panels .memory-clusters-settings details.mc-cm[open] { border-color: #39f5d0; box-shadow: 3px 3px 0 #ff4fd8; }
 body.smc-arcade-panels .memory-clusters-settings .mc-cm-name b { color: #ffe14d; }
 body.smc-arcade-panels .memory-clusters-settings .mc-cm-gear { color: #39f5d0; }
