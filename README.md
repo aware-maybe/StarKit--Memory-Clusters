@@ -135,6 +135,8 @@ If a merged memory came from messages that change, it is split back up and the m
 
 **Lorebook.** By default each chat gets its own lorebook, linked to the chat. You can change the start of its name, or use one shared lorebook instead. If a chat already has its own lorebook, memories are added to that one. You can also change how each entry's text is written, and the merge settings above.
 
+**Hiding memory lorebooks.** Each chat gets its own memory lorebook, so SillyTavern's lorebook lists can fill up with them. Turn on "Hide memory lorebooks from SillyTavern's lorebook menus" in the Lorebook section to take them out of those lists: the World Info editor, the always-on list, and the pickers for chat, character and persona lorebooks. They are not deleted and still work. The open chat's own lorebook always stays in the lists, so "Open lorebook" still works. So does any lorebook that is in use, like one you made always-on. A shared lorebook is never hidden. Turn the setting off and they all come back. It is off by default.
+
 **Memory model connection.** Four choices: the main API you already chat with, a saved Connection Profile, Ollama, or any OpenAI-compatible service. Failed requests are tried again, and a time limit stops a model that hangs. Using a smaller, cheaper model here keeps memory updates from slowing down your chat. "Test memory model" checks that it works.
 
 **Prompts.** You can edit and reset every prompt the extension sends. If you never changed the reading prompt, it updates by itself when the extension does. If you changed it, reset it to get new features like importance and storylines.

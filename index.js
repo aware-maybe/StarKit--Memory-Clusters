@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
@@ -287,6 +287,8 @@ const defaultSettings = Object.freeze({
     bookMode: 'per_chat',       // 'per_chat' | 'fixed'
     bookPrefix: 'Memories - ',
     fixedBookName: 'Memory Clusters',
+    hideBooks: false,           // take this extension's per-chat lorebooks out of SillyTavern's lorebook menus
+    ownBooks: [],               // names of the per-chat lorebooks this extension made
     activation: ACTIVATION.VECTOR,
     entryTemplate: DEFAULT_ENTRY_TEMPLATE,
     cardConstant: false,        // keyword mode: card characters' memories always on
@@ -383,6 +385,7 @@ function getSettings() {
     if (s.injectTemplate === LEGACY_INJECT_TEMPLATE_V1) s.injectTemplate = DEFAULT_INJECT_TEMPLATE;
     if (s.regroupPrompt === LEGACY_REGROUP_PROMPT_V1) s.regroupPrompt = DEFAULT_REGROUP_PROMPT;
     if (!Array.isArray(s.excludedCards)) s.excludedCards = [];
+    if (!Array.isArray(s.ownBooks)) s.ownBooks = [];
     return s;
 }
 
@@ -548,6 +551,7 @@ async function ensureChatBook() {
         name = bound;   // keep the user's chat book; a chat can only hold one
     }
     await Lore.ensureBook(name);
+    if (getSettings().bookMode !== 'fixed' && name === intendedBookName()) rememberOwnBook(name);
     if (!bound || !Lore.bookExists(bound)) await Lore.bindToChat(name);
     store.bookName = name;
     await saveStore();
@@ -574,6 +578,7 @@ async function forkIfCopied() {
         const newBook = intendedBookName();
         if (newBook !== oldBook) {
             if (!Lore.bookExists(newBook)) await Lore.copyBook(oldBook, newBook);
+            rememberOwnBook(newBook);
             store.bookName = newBook;
             await Lore.bindToChat(newBook);
             notify('info', `New branch: copied its memories to "${newBook}".`);
@@ -3605,6 +3610,10 @@ function onSettingInput(el) {
     if (['enabled', 'paused', 'holdBackTurns', 'maxTurnsPerBatch', 'includeHidden'].includes(key)) updateUI();
     if (key === 'browserView' || key === 'browserSort') { if (editingUid !== null) closeEditor(); renderStatus(); }
     if (key === 'enabled' && !v) clearInjection();
+    if (key === 'hideBooks' || (key === 'bookPrefix' && getSettings().hideBooks)) {
+        clearTimeout(onSettingInput.hideTimer);
+        onSettingInput.hideTimer = setTimeout(applyHideBooks, 400);
+    }
 }
 
 function bindUI() {
@@ -3913,8 +3922,136 @@ async function onChatChanged() {
             console.warn(LOG, 'Chat check failed:', e);
         }
         updateUI();
+        if (getSettings().hideBooks) applyHideBooks();
         if (getSettings().enabled && !getSettings().paused) scheduleUpdate();
     }, 300);
+}
+
+// ─── Hiding memory lorebooks from SillyTavern's menus ────────────────
+/*
+ * Every chat gets its own memory lorebook, so SillyTavern's lorebook lists fill up
+ * with them. With "hideBooks" on, they are taken out of those lists whenever
+ * SillyTavern draws them. The lorebooks themselves are not touched and keep working.
+ * Never hidden: the open chat's own lorebook, and any lorebook that is chosen in
+ * that list (in use as a global, chat, character or persona lorebook).
+ */
+const BOOK_LISTS = [
+    '#world_editor_select',                 // World Info editor: which lorebook to edit
+    '#world_info',                          // always-on (global) lorebooks
+    '.chat_world_info_selector',            // chat lorebook picker
+    '.character_world_info_selector',       // character lorebook picker
+    '.character_extra_world_info_selector', // character's extra lorebooks
+    '.persona_world_info_selector',         // persona lorebook picker
+    '#move_entry_target_select',            // "move entry to another lorebook"
+].join(', ');
+/** Options taken out of short-lived lists (pickers in popups), to put back if the toggle is turned off. */
+const hiddenOptions = new Map();
+let bookListObserver = null;
+let pruneQueued = false;
+
+function rememberOwnBook(name) {
+    const s = getSettings();
+    if (!name || s.ownBooks.includes(name)) return;
+    s.ownBooks.push(name);
+    if (s.ownBooks.length > 5000) s.ownBooks.splice(0, s.ownBooks.length - 5000);
+    saveSettings();
+}
+
+/** A per-chat lorebook this extension made: one it recorded, or one named with the per-chat prefix. */
+function isOwnBook(name) {
+    const s = getSettings();
+    if (s.ownBooks.includes(name)) return true;
+    const prefix = String(s.bookPrefix || '');
+    return prefix.trim().length >= 3 && name.startsWith(prefix) && name.length > prefix.length
+        && !(s.bookMode === 'fixed' && name === sanitizeBookName(s.fixedBookName || defaultSettings.fixedBookName));
+}
+
+/** Lorebooks in use right now, which stay in every list: this chat's, always-on ones, the character's and the persona's. */
+function booksInUse() {
+    const ctx = SillyTavern.getContext();
+    const names = new Set([getStore()?.bookName, Lore.chatBoundBook()]);
+    document.querySelectorAll('#world_info option:checked').forEach(o => names.add(o.textContent.trim()));
+    try {
+        const c = ctx.characters?.[ctx.characterId];
+        names.add(c?.data?.extensions?.world);
+        names.add(ctx.powerUserSettings?.persona_description_lorebook);
+    } catch { /* older SillyTavern */ }
+    names.delete(undefined); names.delete(null); names.delete('');
+    return names;
+}
+
+function pruneBookList(select, keep = booksInUse()) {
+    const removed = [];
+    for (const o of [...select.options]) {
+        const name = o.textContent.trim();
+        if (!name || o.selected || keep.has(name) || !o.value || !isOwnBook(name)) continue;
+        removed.push({ opt: o, index: o.index });
+        o.remove();
+    }
+    if (!removed.length) return;
+    // The two lists on the World Info page are rebuilt by SillyTavern itself; popups' are not.
+    if (!select.matches('#world_editor_select, #world_info')) {
+        hiddenOptions.set(select, [...(hiddenOptions.get(select) || []), ...removed]);
+    }
+    if ($(select).data('select2')) $(select).trigger('change.select2');
+}
+
+function pruneBookLists() {
+    pruneQueued = false;
+    if (!getSettings().hideBooks) return;
+    const keep = booksInUse();
+    document.querySelectorAll(BOOK_LISTS).forEach(sel => pruneBookList(sel, keep));
+}
+
+function queuePrune() {
+    if (pruneQueued) return;
+    pruneQueued = true;
+    queueMicrotask(pruneBookLists);
+}
+
+function watchBookLists() {
+    if (bookListObserver) return;
+    bookListObserver = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+            for (const n of m.addedNodes) {
+                if (n.nodeType !== 1) continue;
+                if (n.matches(BOOK_LISTS) || (n.tagName === 'OPTION' && n.parentElement?.matches(BOOK_LISTS)) || n.querySelector(BOOK_LISTS)) { queuePrune(); return; }
+            }
+        }
+    });
+    bookListObserver.observe(document.body, { childList: true, subtree: true });
+}
+
+/** Put every hidden lorebook back, for example when the toggle is turned off or the chat changes. */
+async function restoreBookLists() {
+    for (const [select, list] of hiddenOptions) {
+        if (!select.isConnected) continue;
+        const have = new Set([...select.options].map(o => o.textContent.trim()));
+        for (const { opt, index } of list.sort((a, b) => a.index - b.index)) {
+            if (have.has(opt.textContent.trim())) continue;
+            select.add(opt, select.options[index] || null);
+        }
+        if ($(select).data('select2')) $(select).trigger('change.select2');
+    }
+    hiddenOptions.clear();
+    try {
+        await SillyTavern.getContext().updateWorldInfoList?.();
+        $('#world_info').trigger('change.select2');
+    } catch (e) {
+        console.warn(LOG, 'Could not redraw the lorebook lists:', e);
+    }
+}
+
+async function applyHideBooks() {
+    if (getSettings().hideBooks) {
+        watchBookLists();
+        await restoreBookLists();   // the open chat's lorebook may have been hidden while another chat was open
+        pruneBookLists();
+    } else {
+        bookListObserver?.disconnect();
+        bookListObserver = null;
+        await restoreBookLists();
+    }
 }
 
 // ─── Starkit look ────────────────────────────────────────────────────
@@ -4074,6 +4211,7 @@ function buildStarkitLookControls() {
     registerSlashCommands();
     eventSource.on(event_types.APP_READY, () => {
         updateUI();
+        if (getSettings().hideBooks) applyHideBooks();
         console.log(LOG, `v${VERSION} loaded`);
     });
 })();
