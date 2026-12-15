@@ -133,7 +133,7 @@ Dates matter when merging. With "No time skipped" (the default), memories with d
 
 The extension remembers exactly which messages each batch of memories came from. If you edit, swipe or delete a message it already read, the memories from that part are removed and those messages are read again. By default the newest reply waits until the next one arrives before it is read, so swiping the latest reply usually changes nothing.
 
-If a merged memory came from messages that change, it is split back up and the memories that are still true come back. When you branch a chat, the branch gets its own copy of the lorebook, so each one keeps its own memories from then on.
+If a merged memory came from messages that change, it is split back up and the memories that are still true come back. When you branch a chat, the branch gets its own copy of the lorebook, so each one keeps its own memories from then on. If you branch from an earlier message, the copy only keeps the memories from up to that message. Later memories are left out, even ones you edited, pinned or added yourself, because none of that has happened in the branch yet. The original chat keeps all of its memories.
 
 ## Other settings
 

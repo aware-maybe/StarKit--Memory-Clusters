@@ -597,13 +597,19 @@ async function forkIfCopied() {
     const oldId = store.chatId;
     const oldBook = store.bookName;
     store.chatId = id;
-    if (oldBook && Lore.bookExists(oldBook) && oldBook === sanitizeBookName(`${s.bookPrefix || ''}${oldId}`)) {
+    // A lorebook this extension made for the old chat is copied for the new one, even if
+    // its name no longer matches the old chat's (a renamed chat, an older prefix).
+    const ownBook = oldBook && Lore.bookExists(oldBook) && s.bookMode !== 'fixed'
+        && (oldBook === sanitizeBookName(`${s.bookPrefix || ''}${oldId}`) || isOwnBook(oldBook));
+    if (ownBook) {
         const newBook = intendedBookName();
         if (newBook !== oldBook) {
             if (!Lore.bookExists(newBook)) await Lore.copyBook(oldBook, newBook);
             rememberOwnBook(newBook);
             store.bookName = newBook;
             await Lore.bindToChat(newBook);
+            // A branch from an earlier message: memories from after it are removed from the copy.
+            store.trimAfterEnd = true;
             notify('info', `New branch: copied its memories to "${newBook}".`);
         }
     } else if (oldBook) {
@@ -1684,6 +1690,47 @@ function locate(cur, hashes, hint, from) {
  * the next update reads again. Returns the number of batches undone.
  */
 async function verifyHistory() {
+    const undone = await verifyBatches();
+    const store = getStore();
+    if (store?.trimAfterEnd) {
+        const len = SillyTavern.getContext().chat.length;
+        const removed = store.bookName && Lore.bookExists(store.bookName) && !store.sharedFork ? await trimAfterEnd(store.bookName, len) : 0;
+        delete store.trimAfterEnd;
+        if (store.skipBefore > len) store.skipBefore = len;
+        await saveStore();
+        if (removed) {
+            log(`Branch: removed ${removed} memories from after message ${len - 1}`);
+            notify('info', `This branch ends earlier than the chat it came from: removed ${removed} ${removed === 1 ? 'memory' : 'memories'} from after that point.`, { timeOut: 4000 });
+        }
+    }
+    return undone;
+}
+
+/**
+ * After a branch from an earlier message: remove every memory placed after the
+ * branch's last message, including ones you edited, pinned or added by hand,
+ * since none of that has happened in this branch. Overviews of those characters
+ * are rewritten later, unless you wrote them yourself.
+ */
+async function trimAfterEnd(bookName, len) {
+    const starts = batchStarts();
+    const keys = new Set();
+    let removed = 0;
+    await Lore.mutateBook(bookName, (d) => {
+        for (const e of ourEntries(d)) {
+            if (entryPlace(e, starts).key < len) continue;
+            keys.add(e.memClusters.charKey);
+            delete d.entries[e.uid];
+            removed++;
+        }
+        for (const e of digestEntries(d)) if (!e.memClusters.edited && keys.has(e.memClusters.charKey)) delete d.entries[e.uid];
+    });
+    invalidateOrder();
+    return removed;
+}
+
+/** Undo read batches whose messages changed. Returns how many were undone. */
+async function verifyBatches() {
     const store = getStore();
     if (!store || !store.batches.length) return 0;
     if (!store.sharedFork) await repairBook(store.bookName);
