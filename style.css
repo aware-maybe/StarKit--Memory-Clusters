@@ -447,7 +447,7 @@ body.smc-space-age-panels .memory-clusters-settings {
         linear-gradient(#f2b636 0 0) left 0 / 100% 3px no-repeat,
         linear-gradient(#ff7a1a 0 0) left 5px / 100% 3px no-repeat,
         linear-gradient(#e2412b 0 0) left 10px / 100% 3px no-repeat;
-    --sa-primary: linear-gradient(180deg, #ff8f3a, #ff6a0a);
+    --sa-primary: linear-gradient(180deg, #e0600f, #b84a08);
     --sa-btn-shadow: inset 0 -2px 0 rgba(0, 0, 0, .3);
     --sa-panel-shadow: 0 14px 34px rgba(0, 0, 0, .45);
     --sa-radius: 14px;
@@ -545,11 +545,12 @@ body.smc-space-age-panels .memory-clusters-settings .menu_button {
 body.smc-space-age-panels .memory-clusters-settings .menu_button:hover { border-color: var(--sa-gold); }
 body.smc-space-age-panels .memory-clusters-settings .menu_button i { color: var(--sa-gold); }
 body.smc-space-age-panels .memory-clusters-settings #mc_run {
-    color: var(--sa-bg);
+    color: #fff;
+    text-shadow: 0 1px 1px rgba(0, 0, 0, .35);
     background: var(--sa-primary);
     border-color: var(--sa-orange);
 }
-body.smc-space-age-panels .memory-clusters-settings #mc_run i { color: var(--sa-bg); }
+body.smc-space-age-panels .memory-clusters-settings #mc_run i { color: #fff; }
 body.smc-space-age-panels .memory-clusters-settings #mc_stop { border-bottom: 3px solid var(--sa-red); }
 body.smc-space-age-panels .memory-clusters-settings .menu_button.mc-on,
 body.smc-space-age-panels .memory-clusters-settings .mc-on {
@@ -666,11 +667,12 @@ body.smc-space-age-panels .memory-clusters-settings .mc-assign-bar {
     border-radius: 12px;
 }
 body.smc-space-age-panels .memory-clusters-settings .mc-edit-form .mc-edit-save {
-    color: var(--sa-bg);
+    color: #fff;
+    text-shadow: 0 1px 1px rgba(0, 0, 0, .35);
     background: var(--sa-primary);
     border-color: var(--sa-orange);
 }
-body.smc-space-age-panels .memory-clusters-settings .mc-edit-form .mc-edit-save i { color: var(--sa-bg); }
+body.smc-space-age-panels .memory-clusters-settings .mc-edit-form .mc-edit-save i { color: #fff; }
 body.smc-space-age-panels .memory-clusters-settings .mc-conn-status { border: 1.5px solid var(--sa-item-line); border-radius: 10px; }
 body.smc-space-age-panels .memory-clusters-settings .mc-conn-status.success { background: rgba(42, 157, 143, .25); border-color: var(--sa-teal); }
 body.smc-space-age-panels .memory-clusters-settings .mc-conn-status.error { background: rgba(226, 65, 43, .2); border-color: var(--sa-red); }
@@ -728,7 +730,7 @@ body.smc-arcade-panels .memory-clusters-settings {
         linear-gradient(#ffe14d 0 0) left 0 / 100% 2px no-repeat,
         linear-gradient(#ff4fd8 0 0) left 5px / 100% 2px no-repeat,
         linear-gradient(#39f5d0 0 0) left 10px / 100% 2px no-repeat;
-    --sa-primary: linear-gradient(180deg, #5cffe0, #22d8b4);
+    --sa-primary: linear-gradient(180deg, #10957d, #0b7a66);
     --sa-btn-shadow: 3px 3px 0 #000;
     --sa-panel-shadow: 0 0 0 2px #000, 6px 6px 0 #000, 0 0 40px rgba(57, 245, 208, .14);
 }
@@ -761,7 +763,7 @@ body.smc-arcade-panels .memory-clusters-settings :is(button, .menu_button):activ
 body.smc-arcade-panels .memory-clusters-settings #mc_run,
 body.smc-arcade-panels .memory-clusters-settings #mc_run i,
 body.smc-arcade-panels .memory-clusters-settings .mc-edit-form .mc-edit-save,
-body.smc-arcade-panels .memory-clusters-settings .mc-edit-form .mc-edit-save i { color: #0b0620; }
+body.smc-arcade-panels .memory-clusters-settings .mc-edit-form .mc-edit-save i { color: #fff; }
 
 /* pixel titles; the drawer title gets a blinking cursor */
 body.smc-arcade-panels .memory-clusters-settings .inline-drawer-header b {
