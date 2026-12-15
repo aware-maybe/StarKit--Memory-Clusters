@@ -1112,7 +1112,7 @@ function parseMemories(raw) {
             character: typeof m.character === 'string' ? m.character.trim() : '',
             how: String(m.how || '').toLowerCase().trim(),
             source: typeof m.source === 'string' ? m.source.trim() : '',
-            memory: m.memory.trim().split(/\s+/).slice(0, TUNING.maxMemoryWords).join(' '),
+            memory: Smart.limitWords(m.memory.trim().replace(/\s+/g, ' '), TUNING.maxMemoryWords),
             keys: Array.isArray(m.keys) ? m.keys : (typeof m.keys === 'string' ? m.keys.split(',') : []),
             importance: m.importance,
             thread: typeof m.thread === 'string' ? m.thread : '',
@@ -1576,7 +1576,7 @@ async function maybeUpdateDigest(bookName, charKey, { force = false } = {}) {
     });
     setStatus(`Writing ${meta0.character}'s overview…`);
     const raw = await callLLM(s.systemPrompt || DEFAULT_SYSTEM_PROMPT, prompt);
-    const text = stripReasoning(raw).replace(/^```\w*|```$/g, '').trim().split(/\s+/).slice(0, Math.round((Number(s.digestWords) || 200) * 1.5)).join(' ');
+    const text = Smart.limitWords(stripReasoning(raw).replace(/^```\w*|```$/g, '').trim().replace(/\s+/g, ' '), Math.round((Number(s.digestWords) || 200) * 1.5));
     if (!text) return false;
 
     const c = { key: charKey, name: meta0.character, kind: meta0.kind, filter: mine[0].characterFilter?.names?.[0] };
@@ -2964,7 +2964,7 @@ async function summarizeThread(key) {
         });
         const raw = await callLLM(s.systemPrompt || DEFAULT_SYSTEM_PROMPT, prompt, { failMessage: `Could not summarize "${t.name}".` });
         if (!raw) return;
-        const text = stripReasoning(raw).replace(/^```\w*|```$/g, '').trim().split(/[ \t]+/).slice(0, Math.round(words * 1.5)).join(' ').trim();
+        const text = Smart.limitWords(stripReasoning(raw).replace(/^```\w*|```$/g, '').trim().replace(/[ \t]+/g, ' '), Math.round(words * 1.5)).trim();
         if (!text) return;
         store.threadSummaries = store.threadSummaries || {};
         store.threadSummaries[key] = { name: t.name, text, sig: threadSig(t.list), count: t.list.length, updated: Date.now() };

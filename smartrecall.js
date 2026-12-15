@@ -40,26 +40,63 @@ function stem(w) {
 }
 
 export function normText(t) {
-    return String(t || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '');
+    // Drop accents (é → e), then put letters back together, so Japanese が stays one character for the word splitter.
+    return String(t || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').normalize('NFC');
 }
 
+// The browser's word splitter knows where words start and end in every language,
+// including ones written without spaces (Japanese, Chinese, Thai). Splitting on
+// spaces or runs of letters would turn a whole Japanese sentence into one "word".
+const segmenter = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'word' }) : null;
+
+/** The words of a text, in order, as they are written. */
+export function words(text) {
+    const t = String(text || '');
+    if (segmenter) return [...segmenter.segment(t)].filter(x => x.isWordLike).map(x => x.segment);
+    return t.match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu) || [];
+}
+
+/** Cut a text after `max` words, keeping its own spacing and punctuation up to there. */
+export function limitWords(text, max) {
+    const t = String(text || '');
+    if (!(max > 0)) return t;
+    if (!segmenter) {
+        const parts = t.split(/(\s+)/);
+        let n = 0;
+        let out = '';
+        for (const part of parts) {
+            if (part.trim() && ++n > max) break;
+            out += part;
+        }
+        return out.trimEnd();
+    }
+    let n = 0;
+    for (const x of segmenter.segment(t)) {
+        if (x.isWordLike && ++n > max) return t.slice(0, x.index).trimEnd();
+    }
+    return t;
+}
+
+// One letter in a script written with spaces ("a", "I", "5") says nothing; one Japanese or Chinese character can be a word.
+const tooShort = (w) => w.length < 2 && /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]$/u.test(w);
+
 export function tokenize(text) {
-    const words = normText(text).replace(/'s\b/g, '').match(/[\p{L}\p{N}]+/gu) || [];
     const out = [];
-    for (const w of words) {
-        if (w.length < 2 || STOPWORDS.has(w)) continue;
+    for (const raw of words(normText(text))) {
+        const w = raw.replace(/['’]s$/, '').replace(/['’]/g, '');
+        if (!w || tooShort(w) || STOPWORDS.has(w)) continue;
         out.push(stem(w));
     }
     return out;
 }
 
-/** Matcher for "does this name appear in the text" (whole words, accent-insensitive). */
+/** Matcher for "does this name appear in the text" (whole words, accent-insensitive, any language). */
 export function makeMentionMatcher(text) {
-    const hay = ` ${normText(text).replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
+    const hay = ` ${words(normText(text)).join(' ')} `;
     const cache = new Map();
     return (name) => {
-        const n = normText(name).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-        if (n.length < 2) return false;
+        const n = words(normText(name)).join(' ');
+        if (!n || (n.length < 2 && tooShort(n))) return false;
         if (!cache.has(n)) cache.set(n, hay.includes(` ${n} `));
         return cache.get(n);
     };
