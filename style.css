@@ -164,14 +164,21 @@
 
 .memory-clusters-settings .mc-del,
 .memory-clusters-settings .mc-edit,
+.memory-clusters-settings .mc-pin,
 .memory-clusters-settings .mc-link,
 .memory-clusters-settings .mc-reset-prompt {
     cursor: pointer;
     opacity: 0.6;
 }
 
+/* always recall: faint when off, bright and tilted upright when on */
+.memory-clusters-settings .mc-pin { opacity: 0.3; transform: rotate(45deg); transition: transform 0.15s; }
+.memory-clusters-settings .mc-pin.mc-pin-on { opacity: 1; transform: none; color: var(--SmartThemeQuoteColor, #e0a040); }
+.memory-clusters-settings .mc-edit-pin-label { flex-direction: row !important; align-items: center; gap: 6px; }
+
 .memory-clusters-settings .mc-del:hover,
 .memory-clusters-settings .mc-edit:hover,
+.memory-clusters-settings .mc-pin:hover,
 .memory-clusters-settings .mc-link:hover,
 .memory-clusters-settings .mc-reset-prompt:hover {
     opacity: 1;
@@ -358,7 +365,7 @@ pre.mc-preview {
 
 @media (pointer: coarse) {
     .memory-clusters-settings .menu_button { min-height: 38px; }
-    .memory-clusters-settings :is(.mc-edit, .mc-del, .mc-reset-prompt),
+    .memory-clusters-settings :is(.mc-edit, .mc-del, .mc-pin, .mc-reset-prompt),
     .memory-clusters-settings .mc-date-row > i {
         display: inline-grid;
         place-items: center;
@@ -406,15 +413,16 @@ pre.mc-preview {
     .memory-clusters-settings details.mc-char li[data-uid],
     .memory-clusters-settings .mc-browser ul.mc-flat li[data-uid] { flex-wrap: wrap; align-items: flex-start; column-gap: 6px; row-gap: 0; }
     .memory-clusters-settings li[data-uid] > .mc-pick { order: 0; margin-top: 2px; }
-    .memory-clusters-settings li[data-uid] > i[class*="fa-"]:not(.mc-edit):not(.mc-del) { order: 1; margin-top: 4px; }
+    .memory-clusters-settings li[data-uid] > i[class*="fa-"]:not(.mc-edit):not(.mc-del):not(.mc-pin) { order: 1; margin-top: 4px; }
     .memory-clusters-settings li[data-uid] > span:not(.mc-move) { order: 2; flex: 1 1 calc(100% - 3em); }
     .memory-clusters-settings details.mc-char li[data-uid]::after,
     .memory-clusters-settings .mc-browser ul.mc-flat li[data-uid]::after { content: ''; order: 3; flex-basis: 100%; height: 0; }
     .memory-clusters-settings li[data-uid] > .mc-move { order: 4; margin-right: auto; }
-    .memory-clusters-settings li[data-uid] > .mc-pick ~ .mc-edit { margin-left: auto; }
-    .memory-clusters-settings li[data-uid] > .mc-edit { order: 5; }
-    .memory-clusters-settings li[data-uid] > .mc-del { order: 6; }
-    .memory-clusters-settings li[data-uid]:not(:has(> .mc-move)) > .mc-edit { margin-left: auto; }
+    .memory-clusters-settings li[data-uid] > .mc-pick ~ .mc-pin { margin-left: auto; }
+    .memory-clusters-settings li[data-uid] > .mc-pin { order: 5; }
+    .memory-clusters-settings li[data-uid] > .mc-edit { order: 6; }
+    .memory-clusters-settings li[data-uid] > .mc-del { order: 7; }
+    .memory-clusters-settings li[data-uid]:not(:has(> .mc-move)) > .mc-pin { margin-left: auto; }
 }
 
 /* ==========================================================================
@@ -642,7 +650,9 @@ body.smc-space-age-panels .memory-clusters-settings .mc-list li.mc-date-head {
 body.smc-space-age-panels .memory-clusters-settings .mc-list li.mc-date-head small { color: var(--sa-gold); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
 body.smc-space-age-panels .memory-clusters-settings .mc-who { color: var(--sa-gold); }
 body.smc-space-age-panels .memory-clusters-settings .mc-important { color: var(--sa-gold); }
-body.smc-space-age-panels .memory-clusters-settings :is(.mc-edit, .mc-del, .mc-reset-prompt, .mc-move i, .mc-date-row > i) { color: var(--sa-muted); }
+body.smc-space-age-panels .memory-clusters-settings :is(.mc-edit, .mc-del, .mc-pin, .mc-reset-prompt, .mc-move i, .mc-date-row > i) { color: var(--sa-muted); }
+body.smc-space-age-panels .memory-clusters-settings .mc-pin.mc-pin-on { color: var(--sa-gold); }
+body.smc-space-age-panels .memory-clusters-settings .mc-pin:hover { color: var(--sa-gold); }
 body.smc-space-age-panels .memory-clusters-settings :is(.mc-edit, .mc-reset-prompt):hover { color: var(--sa-gold); }
 body.smc-space-age-panels .memory-clusters-settings .mc-del:hover { color: var(--sa-red); }
 body.smc-space-age-panels .memory-clusters-settings .mc-link { color: var(--sa-gold); opacity: 1; text-decoration: underline dotted; text-underline-offset: 3px; }

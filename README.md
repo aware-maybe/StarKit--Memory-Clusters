@@ -65,6 +65,8 @@ Memories are shown in story order. That means where they happened in the chat, n
 
 **Adding.** "Add a memory" above the list lets you write one yourself. Pick the character, or choose "New side character…" to start a new one. There is also an "Add a memory for …" button at the end of each character's list. A memory you add goes in as that character's newest one and gets a small person-plus icon.
 
+**Always recall.** Tap the pin on a memory, or tick "Always recall" in its editor, to send it with every reply. Use it for a plan or fact a character must not lose track of. Say a friend was told on Sunday that a date is at 7. Then plans change in a scene she wasn't in. Smart or Vector recall might not pick her memory this turn, so the model only sees the new time in the chat and she seems to know it. Pin her memory and she always remembers "7". A pinned memory is sent on top of the usual picks. It is never merged, and it stays if its messages are edited later. In Keyword mode it becomes an always-on entry. Tap the pin again to turn it off.
+
 **Deleting.** The bin icon deletes a memory. It asks first, unless you turn that off.
 
 **Moving.** Use the up and down arrows, or drag a memory by its grip, to change where it sits in the story. This also changes which memories count as the newest.
@@ -123,7 +125,7 @@ Turn on "New memories take the latest in-story date" and every new memory gets t
 
 ##💫 Merging old memories
 
-When a character has lots of memories, the oldest ones are merged into fewer, fuller ones. By default this starts when a character has more than 60 memories, and their 20 oldest are merged. You can change both numbers in the Lorebook section, or turn merging off. Memories you wrote or edited yourself are never merged.
+When a character has lots of memories, the oldest ones are merged into fewer, fuller ones. By default this starts when a character has more than 60 memories, and their 20 oldest are merged. You can change both numbers in the Lorebook section, or turn merging off. Memories you wrote, edited or pinned yourself are never merged.
 
 Dates matter when merging. With "No time skipped" (the default), memories with different dates are only merged if the story goes straight from one date to the next. A jump like Day 2 to Day 9 keeps them apart. With "Same date only", only memories with the exact same date are merged. That never mixes dates, but if most memories have different dates, the lorebook keeps growing. A merged memory gets the dates of the memories it came from, like "Day 1 – Day 2".
 

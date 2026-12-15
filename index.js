@@ -827,7 +827,7 @@ function entryFields(c, mem, batchId, extraMeta = {}) {
         keysecondary: isCard ? [] : keys,
         selective: true,
         selectiveLogic: 0,
-        constant: isCard && !!s.cardConstant,
+        constant: !!mem.pinned || (isCard && !!s.cardConstant),
         vectorized: !!s.markVectorized,
         disable: s.activation !== ACTIVATION.KEYWORD,
         position: Number(s.wiPosition),
@@ -852,6 +852,7 @@ function entryFields(c, mem, batchId, extraMeta = {}) {
             entities: cleanEntities(mem.entities),
             ...(date ? { date } : {}),
             ...(date && mem.dateGuess ? { dateGuess: true } : {}),
+            ...(mem.pinned ? { pinned: true } : {}),
             created: Date.now(),
             ...extraMeta,
         },
@@ -870,7 +871,7 @@ async function applyActivationSettings() {
             e.disable = s.activation !== ACTIVATION.KEYWORD || (!!e.memClusters.digest && !s.digestEnabled);
             e.vectorized = !e.memClusters.digest && !!s.markVectorized;
             if (e.memClusters.digest) e.constant = true;
-            else if (e.memClusters.kind === KIND.CARD) e.constant = !!s.cardConstant;
+            else e.constant = !!e.memClusters.pinned || (e.memClusters.kind === KIND.CARD && !!s.cardConstant);
             e.position = Number(s.wiPosition);
             e.depth = Number(s.wiDepth);
             e.role = Number(s.wiRole);
@@ -1462,7 +1463,7 @@ function mergeGroups(data, mine, s = getSettings()) {
     const close = () => { if (run.length >= 2) { groups.push(run); count += run.length; } run = []; };
     for (const e of mine) {
         if (count >= limit) break;
-        const mergeable = !e.memClusters.edited && entryMemory(e) === e.memClusters.memory;
+        const mergeable = !e.memClusters.edited && !e.memClusters.pinned && entryMemory(e) === e.memClusters.memory;
         if (!mergeable) { close(); continue; }
         if (run.length && split(run[run.length - 1], e)) close();
         run.push(e);
@@ -1664,8 +1665,8 @@ async function removeBatchEntries(bookName, batchIds) {
         for (const e of ourEntries(data)) {
             const m = e.memClusters;
             const hit = batchIds.has(m.batchId) || (m.sources || []).some(src => batchIds.has(src.batchId));
-            // Memories you edited by hand are yours: rollbacks leave them alone.
-            if (!hit || m.edited) {
+            // Memories you edited by hand or set to always recall are yours: rollbacks leave them alone.
+            if (!hit || m.edited || m.pinned) {
                 // Kept, but anchored to an undone batch: pin it where it was.
                 const p = entryPlace(e, starts);
                 if (p.anchor !== POS && batchIds.has(p.anchor)) setPlace(m, { anchor: POS, frac: p.key }, starts);
@@ -1939,6 +1940,8 @@ async function recallFor(c, entries, query, topK, recentN) {
     const mine = entries.filter(e => e.memClusters.charKey === c.key).sort(byStoryOrder);
     if (!mine.length) return [];
     const ids = new Set(recentN > 0 ? mine.slice(-recentN).map(e => e.uid) : []);
+    // Memories you set to always recall are in every time, on top of the best matches.
+    for (const e of mine) if (e.memClusters.pinned) ids.add(e.uid);
     const always = Number(s.alwaysImportance) || 0;
     if (always > 0) {
         for (const e of mine.filter(x => (x.memClusters.importance || 0) >= always).slice(-Math.max(0, Number(s.alwaysMax) || 0))) ids.add(e.uid);
@@ -2196,7 +2199,11 @@ function memoryFieldsHtml(v, who) {
                 <small>Keywords</small>
                 <input type="text" class="text_pole mc-edit-keys" value="${escapeHtml((v.keys || []).join(', '))}">
             </label>
-        </div>`;
+        </div>
+        <label class="checkbox_label mc-edit-pin-label" title="Send this memory with every reply, even when recall would not pick it. Use it for plans and facts the character must not lose track of.">
+            <input type="checkbox" class="mc-edit-pinned" ${v.pinned ? 'checked' : ''}>
+            <span>Always recall</span>
+        </label>`;
 }
 
 function editFormHtml(e) {
@@ -2309,12 +2316,41 @@ function readMemoryForm(f, fallbackName) {
         thread: String(f.find('.mc-edit-thread').val() || '').trim().slice(0, 60),
         date: readDatePick(f.find('.mc-date-pick').first()),
         keys: entryKeys({ name: fallbackName }, String(f.find('.mc-edit-keys').val() || '').split(','), text),
+        pinned: !!f.find('.mc-edit-pinned').prop('checked'),
     };
 }
 
 /** Capitalised keywords double as named things for smart recall. */
 function entitiesFromKeys(keys) {
     return cleanEntities(keys.filter(k => /^\p{Lu}/u.test(k)).map(name => ({ name, aliases: [] })));
+}
+
+/** Turn always recall on or off for one entry (in keyword mode it becomes an always-on entry). */
+function setPinned(e, on) {
+    const m = e.memClusters;
+    if (on) m.pinned = true; else delete m.pinned;
+    e.constant = !!on || (m.kind === KIND.CARD && !!getSettings().cardConstant);
+}
+
+function pinMessage(m) {
+    return m.pinned
+        ? `${m.character} will recall this memory with every reply.`
+        : `${m.character} will recall this memory only when it fits the scene.`;
+}
+
+async function togglePin(uid) {
+    const store = getStore();
+    if (!store?.bookName || !Lore.bookExists(store.bookName)) return;
+    let m = null;
+    await Lore.mutateBook(store.bookName, (d) => {
+        const e = d.entries[uid];
+        if (!e?.memClusters || e.memClusters.digest) return;
+        setPinned(e, !e.memClusters.pinned);
+        m = e.memClusters;
+    });
+    if (!m) { toastr.warning('That memory no longer exists.', TITLE); updateUI(); return; }
+    toastr.success(pinMessage(m), TITLE, { timeOut: 3000 });
+    updateUI();
 }
 
 async function saveEdit(form) {
@@ -2344,9 +2380,12 @@ async function saveEdit(form) {
         }
         const v = readMemoryForm(f, m.character);
         const textChanged = text !== entryMemory(e);
+        // Always recall is a setting, not a change to what the memory says.
+        const pinChanged = v.pinned !== !!m.pinned;
+        if (pinChanged) setPinned(e, v.pinned);
         const same = !textChanged && v.date === (m.date || '') && v.how === m.how && v.source === (m.source || '') && v.importance === clampImportance(m.importance)
             && v.thread === (m.thread || '') && v.keys.join('\n') === (m.keys || []).join('\n');
-        if (same) { result = { unchanged: true, m }; return; }
+        if (same) { result = pinChanged ? { m, pinOnly: true } : { unchanged: true, m }; return; }
         const onlyDate = !textChanged && v.how === m.how && v.source === (m.source || '') && v.importance === clampImportance(m.importance)
             && v.thread === (m.thread || '') && v.keys.join('\n') === (m.keys || []).join('\n');
         if (onlyDate) {
@@ -2375,7 +2414,8 @@ async function saveEdit(form) {
     if (!result) { toastr.warning('That memory no longer exists.', TITLE); updateUI(); return; }
     if (result.unchanged) { updateUI(); return; }
     const m = result.m;
-    toastr.success(result.dateOnly
+    toastr.success(result.pinOnly ? pinMessage(m)
+        : result.dateOnly
         ? (m.date ? `Dated a memory of ${m.character} "${m.date}".` : `Removed the in-story date from a memory of ${m.character}.`)
         : `Saved your edit to ${m.digest ? 'the overview' : 'a memory'} of ${m.character}.`, TITLE, { timeOut: 3000 });
     if (!m.digest && result.textChanged) await indexCharacters(store.bookName, [m.charKey]);
@@ -3621,6 +3661,7 @@ function memoryLi(e, i, count, { canMove, showWho = false }) {
         </span>` : ''}
         <i class="fa-solid ${HOW_ICONS[m.how] || 'fa-circle'}" title="${escapeHtml(info)}"></i>
         <span title="${escapeHtml(info)}">${showWho ? `<b class="mc-who">${escapeHtml(m.character)}</b> ` : ''}${m.date ? `<small class="mc-date${m.dateGuess ? ' mc-date-guess' : ''}" title="${m.dateGuess ? 'In-story date, written by the memory model: check it, and change it in the editor or the Dates section if it is wrong' : 'In-story date'}">${m.dateGuess ? '<i class="fa-solid fa-wand-magic-sparkles"></i> ' : ''}${escapeHtml(m.date)}</small> ` : ''}${escapeHtml(entryMemory(e))}${m.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}${(m.importance || 0) >= 8 ? ' <i class="fa-solid fa-star mc-important" title="important"></i>' : ''}${m.manual ? ' <i class="fa-solid fa-user-plus mc-edited" title="added by you: kept if messages are rolled back, never merged"></i>' : m.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you: kept if its messages are rolled back, never merged"></i>' : ''}</span>
+        <i class="fa-solid fa-thumbtack mc-pin ${m.pinned ? 'mc-pin-on' : ''}" data-uid="${e.uid}" title="${m.pinned ? 'Always recalled: sent with every reply. Tap to stop.' : 'Tap to always recall this memory, even when recall would not pick it.'}"></i>
         <i class="fa-solid fa-pen mc-edit" data-uid="${e.uid}" title="Edit this memory"></i>
         <i class="fa-solid fa-trash-can mc-del" data-uid="${e.uid}" title="Delete this memory"></i>
     </li>`;
@@ -3708,6 +3749,11 @@ function bindUI() {
     $('#mc_profile_refresh').on('click', () => {
         const sel = document.getElementById('mc_profile');
         populateProfileDropdown(sel, getSettings().connectionProfileId);
+    });
+    $(document).on('click', '#mc_browser .mc-pin', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        togglePin(Number(this.dataset.uid));
     });
     $(document).on('click', '#mc_browser .mc-del', function (ev) {
         ev.preventDefault();
