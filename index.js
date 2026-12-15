@@ -1697,6 +1697,9 @@ async function verifyHistory() {
         const removed = store.bookName && Lore.bookExists(store.bookName) && !store.sharedFork ? await trimAfterEnd(store.bookName, len) : 0;
         delete store.trimAfterEnd;
         if (store.skipBefore > len) store.skipBefore = len;
+        // Dates kept from undone batches past the branch's end belong to the chat it came
+        // from: new messages read at those places must not get them.
+        if (store.carryDates?.length) store.carryDates = store.carryDates.filter(x => x.start < len);
         await saveStore();
         if (removed) {
             log(`Branch: removed ${removed} memories from after message ${len - 1}`);
