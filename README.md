@@ -49,6 +49,8 @@ With Vector or Smart, only the speaking character's memories are used. In a grou
 
 Vector and Smart share a few more settings: how many memories are recalled, how many recent messages are used for the search, how many of the newest are always included, the importance level for memories that are always included, and where in the prompt the memories go.
 
+**Keeping characters from knowing too much.** The model that writes replies can see the whole chat, including scenes a character wasn't in. So the memories are sent in a way that makes the rule clear. Each character's memories go inside their own `<memories of Name>` tags, with a line saying they only know what is in there and what happens in front of them. All of these go inside one `<memories of characters>` block. That block tells the model that the chat can hold scenes a character wasn't part of, and that the character knows nothing about those. It also says to follow the memories if they disagree with the chat. The character who is replying always gets their own block, even if they have no memories yet. A short reminder is also added at the very end of the chat, right before the reply is written, so the model checks its reply against the memories. You can change all three, or turn the reminder off, under Prompts. This helps a lot with good models, but a weaker model can still slip now and then, because the old scenes are still in the chat it reads.
+
 **Keyword** lets SillyTavern's World Info turn the entries on by keyword, like any other lorebook. A card character's entries only work for that character, so they can only bring up their own memories. A side character's entries turn on when their name comes up. With Keyword you can also make card characters' memories always on, mark the entries for SillyTavern's Vector Storage, and set where in the prompt the entries go.
 
 ## 💫The memory list
@@ -141,7 +143,7 @@ If a merged memory came from messages that change, it is split back up and the m
 
 **Memory model connection.** Four choices: the main API you already chat with, a saved Connection Profile, Ollama, or any OpenAI-compatible service. Failed requests are tried again, and a time limit stops a model that hangs. Using a smaller, cheaper model here keeps memory updates from slowing down your chat. "Test memory model" checks that it works.
 
-**Prompts.** You can edit and reset every prompt the extension sends. If you never changed the reading prompt, it updates by itself when the extension does. If you changed it, reset it to get new features like importance and storylines.
+**Prompts.** You can edit and reset every prompt the extension sends. That includes the wrappers around the memories and the reminder at the end of the chat. If you never changed the reading prompt, it updates by itself when the extension does. If you changed it, reset it to get new features like importance and storylines.
 
 ## 💫Slash commands
 

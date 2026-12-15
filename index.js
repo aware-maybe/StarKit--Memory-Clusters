@@ -34,7 +34,7 @@ import * as Smart from './smartrecall.js';
 const MODULE = 'memory_clusters';
 const LOG = '[MemoryClusters]';
 const TITLE = 'Memory Clusters';
-const VERSION = '2.3.1';
+const VERSION = '2.4.0';
 const ABORTED = 'Aborted by user';
 const STORE_VERSION = 1;
 
@@ -177,7 +177,26 @@ const DEFAULT_THREAD_SUMMARY_PROMPT = `Write a chronological summary of the stor
 
 const DEFAULT_ENTRY_TEMPLATE = '[{{character}}\'s memory] {{memory}}';
 
-const DEFAULT_INJECT_TEMPLATE = `[Memories of {{character}}: only things {{character}} personally experienced, witnessed or was told. {{character}} knows nothing else about past events beyond these and what is in the current scene.]
+/** One character's memories, as sent before a reply. */
+const DEFAULT_INJECT_TEMPLATE = `<memories of {{character}}>
+These are the memories of {{character}}. {{character}} only knows what is in these memories and what happens in front of them in the current scene.
+{{digest}}
+{{memories}}
+</memories of {{character}}>`;
+
+/** Wraps every character's memories, with the rules for using them. */
+const DEFAULT_INJECT_WRAPPER = `<memories of characters>
+Each character below has their own memories. A character only knows what is in their own memories and what happens in front of them in the current scene. They may also remember other things they lived through or were told earlier, but never anything from a scene they were not in.
+The chat history can include scenes a character was not part of, such as conversations they did not hear or plans made without them. They know nothing about those, even if it seems like they should. If the chat and a character's memories disagree about what that character knows, follow their memories.
+Read each character's memories carefully before writing their reply, and check the reply against them again before you finish.
+
+{{characters}}
+</memories of characters>`;
+
+/** Sent at the very end of the chat, so the rule is fresh when the reply is written. */
+const DEFAULT_INJECT_REMINDER = `[Before you finish this reply, check it against <memories of characters>: {{character}} must not mention or act on anything that is not in their memories or happening in front of them now, even if it appears earlier in the chat.]`;
+
+const LEGACY_INJECT_TEMPLATE_V2 = `[Memories of {{character}}: only things {{character}} personally experienced, witnessed or was told. {{character}} knows nothing else about past events beyond these and what is in the current scene.]
 {{digest}}
 {{memories}}`;
 
@@ -320,6 +339,9 @@ const defaultSettings = Object.freeze({
     injectDepth: 4,
     injectRole: 'system',
     injectTemplate: DEFAULT_INJECT_TEMPLATE,
+    injectWrapper: DEFAULT_INJECT_WRAPPER,
+    injectReminderOn: true,
+    injectReminder: DEFAULT_INJECT_REMINDER,
 
     // Smart recall (no embeddings)
     smartWeightRelevance: 1.0,
@@ -382,7 +404,7 @@ function getSettings() {
     // Settings saved with an older default prompt move to the new default.
     if (s.extractPrompt === LEGACY_EXTRACT_PROMPT_V1) s.extractPrompt = DEFAULT_EXTRACT_PROMPT;
     if (s.consolidatePrompt === LEGACY_CONSOLIDATE_PROMPT_V1 || s.consolidatePrompt === LEGACY_CONSOLIDATE_PROMPT_V2) s.consolidatePrompt = DEFAULT_CONSOLIDATE_PROMPT;
-    if (s.injectTemplate === LEGACY_INJECT_TEMPLATE_V1) s.injectTemplate = DEFAULT_INJECT_TEMPLATE;
+    if (s.injectTemplate === LEGACY_INJECT_TEMPLATE_V1 || s.injectTemplate === LEGACY_INJECT_TEMPLATE_V2) s.injectTemplate = DEFAULT_INJECT_TEMPLATE;
     if (s.regroupPrompt === LEGACY_REGROUP_PROMPT_V1) s.regroupPrompt = DEFAULT_REGROUP_PROMPT;
     if (!Array.isArray(s.excludedCards)) s.excludedCards = [];
     if (!Array.isArray(s.ownBooks)) s.ownBooks = [];
@@ -1968,38 +1990,59 @@ function injectionPlacement() {
     return { position, depth, role };
 }
 
+const REMINDER_KEY = `${MODULE}_reminder`;
+
 function clearInjection() {
     try {
         const { setExtensionPrompt } = SillyTavern.getContext();
         const p = injectionPlacement();
         setExtensionPrompt(MODULE, '', p.position, p.depth, false, p.role);
+        setExtensionPrompt(REMINDER_KEY, '', INJECTION_POSITIONS.in_chat, 0, false, INJECTION_ROLES.system);
     } catch { /* ignore */ }
+}
+
+function joinNames(names) {
+    return names.length < 2 ? (names[0] || '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
 /** Build the memory block for the character about to speak. */
 async function buildRecallBlock(chat, speaker = currentSpeakerCard()) {
+    const r = await buildRecall(chat, speaker);
+    return r.reminder ? `${r.block}\n\n${r.reminder}` : r.block;
+}
+
+/**
+ * What is sent before a reply: every character's memories inside one wrapper with the
+ * rules for using them, and a short reminder for the very end of the chat.
+ */
+async function buildRecall(chat, speaker = currentSpeakerCard()) {
     const s = getSettings();
     const store = getStore();
-    if (!store?.bookName || !speaker || !Lore.bookExists(store.bookName)) return '';
+    const none = { block: '', reminder: '' };
+    if (!store?.bookName || !speaker || !Lore.bookExists(store.bookName)) return none;
     const data = await Lore.loadBook(store.bookName);
     const entries = ourEntries(data);
-    if (!entries.length) return '';
+    // Before anything has been read, telling the model a character knows nothing would be wrong.
+    if (!entries.length && !store.batches?.length) return none;
     const query = recentQueryText(chat);
     const topK = Number(s.vecTopK) || 8;
 
     const blocks = [];
-    const add = (c, list) => {
+    const names = [];
+    const add = (c, list, always = false) => {
         const dg = s.digestEnabled ? digestFor(data, c.key) : null;
-        if (!list.length && !dg) return;
+        if (!list.length && !dg && !always) return;
         const digest = dg ? `Overview: ${digestText(dg)}` : '';
-        const memories = list.map(e => `- ${datedMemory(e)}`).join('\n');
+        const memories = list.length ? list.map(e => `- ${datedMemory(e)}`).join('\n') : (dg ? '' : `${c.name} has no memories yet.`);
         let tpl = s.injectTemplate || DEFAULT_INJECT_TEMPLATE;
         if (digest && !tpl.includes('{{digest}}')) tpl = tpl.replace('{{memories}}', '{{digest}}\n{{memories}}');
         blocks.push(fill(tpl, { character: c.name, char: c.name, digest, memories }).replace(/\n\s*\n/g, '\n').trim());
+        names.push(c.name);
     };
 
     // Narrator cards have no memories of their own: side characters take their place.
-    if (!speaker.excluded) add(speaker, await recallFor(speaker, entries, query, topK, Number(s.vecRecentAlways) || 0));
+    // The speaker's block is sent even when empty, so the rules apply to them too.
+    if (!speaker.excluded && !removedKeys().has(speaker.key)) add(speaker, await recallFor(speaker, entries, query, topK, Number(s.vecRecentAlways) || 0), true);
 
     if (s.vecIncludeNpcs || speaker.excluded) {
         const others = new Map();
@@ -2013,7 +2056,16 @@ async function buildRecallBlock(chat, speaker = currentSpeakerCard()) {
             add(c, await recallFor(c, entries, query, npcK, 1));
         }
     }
-    return blocks.join('\n\n');
+    if (!blocks.length) return none;
+    const characters = blocks.join('\n\n');
+    const wrapper = String(s.injectWrapper ?? DEFAULT_INJECT_WRAPPER);
+    const block = !wrapper.trim() ? characters
+        : wrapper.includes('{{characters}}') ? fill(wrapper, { characters, character: joinNames(names), char: speaker.name, user: userName() })
+        : `${wrapper.trim()}\n${characters}`;
+    const who = speaker.excluded ? joinNames(names) : speaker.name;
+    const reminder = s.injectReminderOn && String(s.injectReminder || '').trim()
+        ? fill(s.injectReminder, { character: who, char: speaker.name, user: userName() }).trim() : '';
+    return { block: block.trim(), reminder };
 }
 
 /** Generate interceptor: inject the speaker's recalled memories before the prompt is built. */
@@ -2024,10 +2076,13 @@ globalThis.memoryClustersGenerateInterceptor = async function (chat, _contextSiz
             clearInjection();
             return;
         }
-        const text = await buildRecallBlock(chat);
+        const { block, reminder } = await buildRecall(chat);
         const p = injectionPlacement();
-        SillyTavern.getContext().setExtensionPrompt(MODULE, text, p.position, p.depth, false, p.role);
-        log('Injected recall:', text);
+        const { setExtensionPrompt } = SillyTavern.getContext();
+        setExtensionPrompt(MODULE, block, p.position, p.depth, false, p.role);
+        // The reminder goes at the very end of the chat, so it is fresh when the reply is written.
+        setExtensionPrompt(REMINDER_KEY, block ? reminder : '', INJECTION_POSITIONS.in_chat, 0, false, INJECTION_ROLES.system);
+        log('Injected recall:', block, reminder ? `\nReminder: ${reminder}` : '');
     } catch (e) {
         console.warn(LOG, 'Recall failed:', e);
         clearInjection();

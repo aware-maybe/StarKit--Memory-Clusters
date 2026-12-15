@@ -119,9 +119,7 @@
                             </select>
                         </div>
                     </div>
-                    <label>Injection template <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="injectTemplate" title="Reset"></i></label>
-                    <textarea class="text_pole textarea_compact" rows="4" data-setting="injectTemplate"></textarea>
-                    <small><code>{{character}}</code>, <code>{{digest}}</code>, <code>{{memories}}</code></small>
+                    <small>The wording sent with the memories, and the reminder at the end of the chat, are under Prompts.</small>
                 </div>
 
                 <div class="mc-only-keyword mc-method">
@@ -360,6 +358,23 @@
                 <label>System prompt <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="systemPrompt" title="Reset"></i></label>
                 <textarea class="text_pole textarea_compact" rows="3" data-setting="systemPrompt"></textarea>
 
+                <div class="mc-subhead">Sent before each reply (Vector and Smart)</div>
+                <small>Before a character replies, each character's recalled memories are put in their own wrapper, and all of them go inside one outer wrapper that tells the model how to use them. This stops characters from knowing things that happened in scenes they weren't in, even though those scenes are in the chat.</small>
+
+                <label>Memories of all characters <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="injectWrapper" title="Reset"></i></label>
+                <textarea class="text_pole textarea_compact" rows="9" data-setting="injectWrapper"></textarea>
+                <small><code>{{characters}}</code> (each character's memories, from the prompt below), <code>{{character}}</code> (their names), <code>{{char}}</code> (who is replying), <code>{{user}}</code>. Leave it empty to send the characters' memories with no outer wrapper.</small>
+
+                <label>Memories of one character <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="injectTemplate" title="Reset"></i></label>
+                <textarea class="text_pole textarea_compact" rows="6" data-setting="injectTemplate"></textarea>
+                <small><code>{{character}}</code>, <code>{{digest}}</code> (their overview), <code>{{memories}}</code>. The character who is replying always gets one, even with no memories yet.</small>
+
+                <label class="checkbox_label"><input type="checkbox" data-setting="injectReminderOn"> <span>Remind the model at the end of the chat</span></label>
+                <label>Reminder <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="injectReminder" title="Reset"></i></label>
+                <textarea class="text_pole textarea_compact" rows="3" data-setting="injectReminder"></textarea>
+                <small>Sent at the very end of the chat, right before the reply is written, so the model checks the reply against the memories. <code>{{character}}</code> (who is replying, or the characters a narrator plays), <code>{{char}}</code>, <code>{{user}}</code>.</small>
+
+                <div class="mc-subhead">Used by the memory model</div>
                 <label>Memory extraction prompt <i class="fa-solid fa-rotate-left mc-reset-prompt" data-target="extractPrompt" title="Reset"></i></label>
                 <textarea class="text_pole textarea_compact" rows="10" data-setting="extractPrompt"></textarea>
                 <small><code>{{cast}}</code>, <code>{{known}}</code>, <code>{{threads}}</code>, <code>{{passage}}</code>, <code>{{npc_rule}}</code>, <code>{{user_rule}}</code>, <code>{{user}}</code>, <code>{{char}}</code>. The reply must be JSON shaped like the default prompt asks.</small>
