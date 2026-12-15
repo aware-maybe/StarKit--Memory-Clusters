@@ -386,6 +386,7 @@ const defaultSettings = Object.freeze({
     openaiModel: '',
     openaiMaxTokens: 0,
     summarizerResponseLength: 0,
+    reasoningTags: '',          // extra thinking tags to remove from the memory model's replies, comma-separated
     requestTimeoutSeconds: 180,
 
     // Prompts
@@ -953,20 +954,89 @@ async function requestWithTimeout(s, systemPrompt, prompt, userSignal) {
     }
 }
 
-const REASONING_TAGS = [['<think>', '</think>'], ['<thinking>', '</thinking>'], ['<reasoning>', '</reasoning>'], ['<|channel>thought', '<channel|>'], ['<thought>', '</thought>']];
+const REASONING_NAMES = ['think', 'thinking', 'reasoning', 'thought'];
+const REASONING_LITERALS = [['<|channel>thought', '<channel|>']];
+const escapeRegex = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-function stripReasoning(text) {
-    let t = String(text || '');
-    for (const [open, close] of REASONING_TAGS) {
-        const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        t = t.replace(new RegExp(`${esc(open)}[\\s\\S]*?${esc(close)}`, 'gi'), '');
-        const lower = t.toLowerCase();
-        const ci = lower.lastIndexOf(close.toLowerCase());
-        if (ci !== -1) t = t.slice(ci + close.length);          // opening tag was in the template
-        const oi = t.toLowerCase().indexOf(open.toLowerCase());
-        if (oi !== -1) t = t.slice(0, oi);                       // cut off mid-reasoning
+/** Every kind of thinking block to remove: the built-in tags, your extra tags and SillyTavern's reasoning prefix/suffix. */
+function reasoningKinds() {
+    const names = new Set(REASONING_NAMES);
+    for (const n of String(getSettings().reasoningTags || '').split(',')) {
+        const x = n.trim().replace(/^<\/?\s*/, '').replace(/\s*\/?>$/, '').trim().toLowerCase();
+        if (x && !/[<>\s]/.test(x)) names.add(x);
     }
-    return t.trim();
+    const literals = [...REASONING_LITERALS];
+    try {
+        const r = SillyTavern.getContext().powerUserSettings?.reasoning || {};
+        const prefix = String(r.prefix || '').trim(), suffix = String(r.suffix || '').trim();
+        const tag = prefix.match(/^<([^\s<>/]+)>$/);
+        if (tag && suffix.toLowerCase() === `</${tag[1].toLowerCase()}>`) names.add(tag[1].toLowerCase());
+        else if (prefix && suffix) literals.push([prefix, suffix]);
+    } catch { /* no SillyTavern settings: built-ins only */ }
+    return [
+        ...[...names].map(n => ({ open: `<${escapeRegex(n)}(?:\\s[^<>]*)?>`, close: `<\\/\\s*${escapeRegex(n)}\\s*>` })),
+        ...literals.map(([o, c]) => ({ open: escapeRegex(o), close: escapeRegex(c) })),
+    ];
+}
+
+/**
+ * Remove the model's thinking from a reply. Thinking tags can be nested
+ * (a <think> inside a <think>), so this does not match them with a regex.
+ * Each thinking tag is swapped for a placeholder element and everything else
+ * is escaped as plain text; the browser's own HTML parser (DOMParser) then
+ * builds the tree, which pairs nested tags correctly, and a breadth-first
+ * walk removes every thinking element with all it contains. Reading the
+ * text back gives the reply exactly as written, minus the thinking.
+ */
+function stripReasoning(text) {
+    const raw = String(text || '');
+    const kinds = reasoningKinds();
+    const tokenRe = new RegExp(kinds.map(k => `(${k.open})|(${k.close})`).join('|'), 'giu');
+    const tokens = [...raw.matchAll(tokenRe)];
+    if (!tokens.length || typeof DOMParser === 'undefined') return raw.trim();
+
+    const asText = (x) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const tags = [];   // the original text of each closing tag, in case it closes nothing
+    let html = '';
+    let at = 0;
+    for (const m of tokens) {
+        const g = m.slice(1).findIndex(x => x !== undefined);
+        const kind = g >> 1;
+        const isClose = g % 2 === 1;
+        html += asText(raw.slice(at, m.index));
+        if (isClose) {
+            // A marker goes in just before each closing tag. If the tag closes a thinking
+            // block, the marker is removed with it; if it closes nothing (the reply only
+            // mentions the tag), the marker is left and turned back into the tag's text.
+            html += `<mc-tag data-i="${tags.length}"></mc-tag></mc-r${kind}>`;
+            tags.push({ text: m[0], kind });
+        } else {
+            html += `<mc-r${kind}>`;
+        }
+        at = m.index + m[0].length;
+    }
+    html += asText(raw.slice(at));
+
+    const parse = (h) => new DOMParser().parseFromString(`<text>${h}</text>`, 'text/html');
+    let doc = parse(html);
+    // The opening tag can sit in the prompt itself (a prefill), so the reply starts inside the
+    // thinking and its first closing tag closes nothing. A reply that starts with its own opening
+    // tag is not prefilled: a closing tag left over there is only quoted in the answer.
+    const stray = doc.querySelector('text > mc-tag');
+    const startsWithOpen = raw.slice(0, tokens[0].index).trim() === '' && tokens[0].slice(1).findIndex(x => x !== undefined) % 2 === 0;
+    if (stray && !startsWithOpen) doc = parse(`<mc-r${tags[Number(stray.dataset.i)].kind}>${html}`);
+    const root = doc.querySelector('text');
+    if (!root) return raw.trim();
+    const queue = [root];
+    while (queue.length) {
+        const node = queue.shift();
+        for (const child of [...node.children]) {
+            if (/^mc-r\d+$/.test(child.localName)) child.remove();
+            else if (child.localName === 'mc-tag') child.replaceWith(doc.createTextNode(tags[Number(child.dataset.i)]?.text || ''));
+            else queue.push(child);
+        }
+    }
+    return root.textContent.trim();
 }
 
 /** Call the memory model; returns the raw text or '' on failure. */
