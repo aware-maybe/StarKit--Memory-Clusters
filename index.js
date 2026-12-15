@@ -990,21 +990,44 @@ const REASONING_NAMES = ['think', 'thinking', 'reasoning', 'thought'];
 const REASONING_LITERALS = [['<|channel>thought', '<channel|>']];
 const escapeRegex = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** Every kind of thinking block to remove: the built-in tags, your extra tags and SillyTavern's reasoning prefix/suffix. */
+/** SillyTavern's list of reasoning templates (Advanced Formatting > Reasoning), loaded once; kept live. */
+let reasoningTemplates = [];
+async function loadReasoningTemplates() {
+    for (const path of ['/scripts/reasoning.js', new URL('../../../reasoning.js', import.meta.url).href]) {
+        try {
+            const mod = await import(path);
+            if (Array.isArray(mod?.reasoning_templates)) { reasoningTemplates = mod.reasoning_templates; return; }
+        } catch { /* try next */ }
+    }
+}
+
+/** A tag name as written in the settings: brackets and slashes taken off. '' if it can't be a tag. */
+function cleanTagName(n) {
+    const x = String(n || '').trim().replace(/^<\/?\s*/, '').replace(/\s*\/?>$/, '').trim().toLowerCase();
+    return x && !/[<>\s]/.test(x) ? x : '';
+}
+
+/** Every kind of thinking block to remove: the built-in tags, your extra tags, and the prefix/suffix
+ *  of SillyTavern's current reasoning formatting and of every saved reasoning template. */
 function reasoningKinds() {
     const names = new Set(REASONING_NAMES);
     for (const n of String(getSettings().reasoningTags || '').split(',')) {
-        const x = n.trim().replace(/^<\/?\s*/, '').replace(/\s*\/?>$/, '').trim().toLowerCase();
-        if (x && !/[<>\s]/.test(x)) names.add(x);
+        const x = cleanTagName(n);
+        if (x) names.add(x);
     }
     const literals = [...REASONING_LITERALS];
-    try {
-        const r = SillyTavern.getContext().powerUserSettings?.reasoning || {};
-        const prefix = String(r.prefix || '').trim(), suffix = String(r.suffix || '').trim();
+    const addPair = (p, sfx) => {
+        const prefix = String(p || '').trim(), suffix = String(sfx || '').trim();
+        if (!prefix || !suffix) return;
         const tag = prefix.match(/^<([^\s<>/]+)>$/);
         if (tag && suffix.toLowerCase() === `</${tag[1].toLowerCase()}>`) names.add(tag[1].toLowerCase());
-        else if (prefix && suffix) literals.push([prefix, suffix]);
+        else if (!literals.some(([a, b]) => a === prefix && b === suffix)) literals.push([prefix, suffix]);
+    };
+    try {
+        const r = SillyTavern.getContext().powerUserSettings?.reasoning || {};
+        addPair(r.prefix, r.suffix);
     } catch { /* no SillyTavern settings: built-ins only */ }
+    for (const t of reasoningTemplates) addPair(t?.prefix, t?.suffix);
     return [
         ...[...names].map(n => ({ open: `<${escapeRegex(n)}(?:\\s[^<>]*)?>`, close: `<\\/\\s*${escapeRegex(n)}\\s*>` })),
         ...literals.map(([o, c]) => ({ open: escapeRegex(o), close: escapeRegex(c) })),
@@ -1113,8 +1136,72 @@ async function callLLM(systemPrompt, prompt, { failMessage = '' } = {}) {
 }
 
 /** Parse loose JSON from a model reply. Returns the parsed value or null. */
+// Tags that format text rather than hold thinking: never learned as thinking tags.
+const FORMAT_TAGS = new Set(['b', 'i', 'u', 's', 'em', 'strong', 'p', 'br', 'div', 'span', 'font', 'small', 'big', 'sub', 'sup', 'q', 'code', 'pre', 'blockquote', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'a', 'img', 'table', 'tr', 'td', 'th', 'details', 'summary', 'json', 'output', 'answer', 'response', 'result', 'memories']);
+
+/**
+ * A thinking tag the settings don't know, found in a reply that needs it gone:
+ * the reply starts with <tag>…</tag> (or, for JSON, with text and a lone </tag>
+ * when the opening tag was in the prompt) and the answer follows it. For JSON the
+ * rest must then read as JSON. Returns the tag name, or ''.
+ */
+function unknownThinkingTag(text, json) {
+    const t = String(text || '').trimStart();
+    let name = '', rest = '';
+    const open = t.match(/^<([^\s<>/!?][^\s<>/]*)(?:\s[^<>]*)?>/u);
+    if (open) {
+        name = open[1];
+        const close = new RegExp(`<\\/\\s*${escapeRegex(name)}\\s*>`, 'giu');
+        let last = null;
+        for (const m of t.matchAll(close)) {
+            last = m;
+            const after = t.slice(m.index + m[0].length);
+            if (json ? parseJsonText(after) !== null : after.trim()) break;
+        }
+        if (!last) return '';
+        rest = t.slice(last.index + last[0].length);
+    } else if (json) {
+        const close = t.match(/<\/\s*([^\s<>/]+)\s*>/u);
+        if (!close || !t.slice(0, close.index).trim()) return '';
+        name = close[1];
+        if (new RegExp(`<${escapeRegex(name)}[\\s>]`, 'iu').test(t.slice(0, close.index))) return '';
+        rest = t.slice(close.index + close[0].length);
+    } else return '';
+    const key = cleanTagName(name);
+    if (!key || FORMAT_TAGS.has(key)) return '';
+    if (json ? parseJsonText(rest) === null : !rest.trim()) return '';
+    return key;
+}
+
+/** Add a found thinking tag to "Extra thinking tags", so it is removed from now on. */
+function learnThinkingTag(name) {
+    const s = getSettings();
+    const list = String(s.reasoningTags || '').split(',').map(x => x.trim()).filter(Boolean);
+    if (list.some(x => cleanTagName(x) === name)) return;
+    list.push(name);
+    s.reasoningTags = list.join(', ');
+    saveSettings();
+    $('#mc_settings [data-setting="reasoningTags"]').val(s.reasoningTags);
+    log(`Learned thinking tag <${name}>`);
+    notify('info', `The memory model thinks in <${name}>…</${name}>. That is now removed from its replies (added to "Extra thinking tags").`, { timeOut: 8000 });
+}
+
+/** A reply with its thinking removed, learning a thinking tag the settings don't know yet. */
+function cleanReply(raw, { json = false } = {}) {
+    const text = stripReasoning(raw);
+    const tag = unknownThinkingTag(text, json);
+    if (!tag) return text;
+    learnThinkingTag(tag);
+    return stripReasoning(text);
+}
+
 function parseJsonLoose(raw) {
-    let t = stripReasoning(raw).replace(/```(?:json)?/gi, '').trim();
+    return parseJsonText(cleanReply(raw, { json: true }));
+}
+
+/** Parse loose JSON from text that has no thinking in it. */
+function parseJsonText(text) {
+    let t = String(text || '').replace(/```(?:json)?/gi, '').trim();
     const first = t.search(/[[{]/);
     if (first === -1) return null;
     const open = t[first];
@@ -1633,7 +1720,7 @@ async function maybeUpdateDigest(bookName, charKey, { force = false } = {}) {
     });
     setStatus(`Writing ${meta0.character}'s overview…`);
     const raw = await callLLM(s.systemPrompt || DEFAULT_SYSTEM_PROMPT, prompt);
-    const text = Smart.limitWords(stripReasoning(raw).replace(/^```\w*|```$/g, '').trim().replace(/\s+/g, ' '), Math.round((Number(s.digestWords) || 200) * 1.5));
+    const text = Smart.limitWords(cleanReply(raw).replace(/^```\w*|```$/g, '').trim().replace(/\s+/g, ' '), Math.round((Number(s.digestWords) || 200) * 1.5));
     if (!text) return false;
 
     const c = { key: charKey, name: meta0.character, kind: meta0.kind, filter: mine[0].characterFilter?.names?.[0] };
@@ -3152,7 +3239,7 @@ async function summarizeThread(key) {
         });
         const raw = await callLLM(s.systemPrompt || DEFAULT_SYSTEM_PROMPT, prompt, { failMessage: `Could not summarize "${t.name}".` });
         if (!raw) return;
-        const text = Smart.limitWords(stripReasoning(raw).replace(/^```\w*|```$/g, '').trim().replace(/[ \t]+/g, ' '), Math.round(words * 1.5)).trim();
+        const text = Smart.limitWords(cleanReply(raw).replace(/^```\w*|```$/g, '').trim().replace(/[ \t]+/g, ' '), Math.round(words * 1.5)).trim();
         if (!text) return;
         store.threadSummaries = store.threadSummaries || {};
         store.threadSummaries[key] = { name: t.name, text, sig: threadSig(t.list), count: t.list.length, updated: Date.now() };
@@ -4582,6 +4669,7 @@ function buildStarkitLookControls() {
     const { eventSource, event_types } = ctx;
     getSettings();
     applyStarkitStyle();
+    loadReasoningTemplates();
 
     try {
         const html = await (await fetch(new URL('./settings.html', import.meta.url))).text();
