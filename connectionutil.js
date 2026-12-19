@@ -36,6 +36,45 @@ const LLM_DEFAULTS = Object.freeze({
     thinkingRetryTokens:  8192,   // One more try when a reasoning model used the whole default limit thinking.
 });
 
+/** Thinking levels for the memory model, lowest to highest. 'default' sends nothing and leaves it to the model or preset. */
+export const THINKING_LEVELS = ['default', 'off', 'low', 'medium', 'high', 'xhigh'];
+
+/** The chosen level, or null to send nothing. */
+export function thinkingLevel(settings) {
+    const v = String(settings?.memoryThinking || 'default').toLowerCase();
+    return THINKING_LEVELS.includes(v) && v !== 'default' ? v : null;
+}
+
+/** Endpoints (URL + model) that refused the thinking fields; they are not sent to them again this session. */
+const thinkingRefused = new Set();
+
+/** Fields for an OpenAI-compatible request body. OpenRouter takes its own `reasoning` object. */
+function openaiThinkingFields(level, baseUrl) {
+    if (!level) return null;
+    if (/openrouter\.ai/i.test(baseUrl)) return { reasoning: { effort: level === 'off' ? 'none' : level } };
+    if (level !== 'off') return { reasoning_effort: level };
+    const fields = { reasoning_effort: 'none' };
+    // Local servers (llama.cpp, vLLM, LM Studio) turn off Qwen-, GLM- and DeepSeek-style thinking through the chat template.
+    if (!/api\.openai\.com/i.test(baseUrl)) fields.chat_template_kwargs = { enable_thinking: false, thinking: false };
+    return fields;
+}
+
+/** Ollama's `think`: false or true, or a level for gpt-oss, which takes low, medium or high. */
+function ollamaThink(level, model) {
+    if (!level) return undefined;
+    if (level === 'off') return false;
+    if (/gpt-oss/i.test(model)) return level === 'xhigh' ? 'high' : level;
+    return true;
+}
+
+/** Fields for SillyTavern's chat completion request (Connection Profile), in SillyTavern's own words. */
+function profileThinkingFields(level) {
+    if (!level) return null;
+    return level === 'off'
+        ? { reasoning_effort: 'min', include_reasoning: false }
+        : { reasoning_effort: level, include_reasoning: true };
+}
+
 /** The reply has thinking but no answer: the model ran out of tokens (or stopped) while still thinking. */
 function onlyThinking(raw) {
     return !!raw && typeof raw === 'object' && typeof raw.content === 'string' && !raw.content.trim()
@@ -191,11 +230,11 @@ export async function sendSummarizerRequest(settings, systemPrompt, userPrompt, 
 
     switch (source) {
         case SOURCE.PROFILE:
-            return await sendViaProfile(settings.connectionProfileId, systemPrompt, userPrompt, settings.summarizerResponseLength, signal);
+            return await sendViaProfile(settings.connectionProfileId, systemPrompt, userPrompt, settings.summarizerResponseLength, signal, thinkingLevel(settings));
         case SOURCE.OLLAMA:
-            return await sendViaOllama(settings.ollamaUrl, settings.ollamaModel, systemPrompt, userPrompt, signal);
+            return await sendViaOllama(settings.ollamaUrl, settings.ollamaModel, systemPrompt, userPrompt, signal, thinkingLevel(settings));
         case SOURCE.OPENAI:
-            return await sendViaOpenAI(settings.openaiUrl, settings.openaiKey, settings.openaiModel, systemPrompt, userPrompt, settings.openaiMaxTokens, signal, onActivity);
+            return await sendViaOpenAI(settings.openaiUrl, settings.openaiKey, settings.openaiModel, systemPrompt, userPrompt, settings.openaiMaxTokens, signal, onActivity, thinkingLevel(settings));
         case SOURCE.DEFAULT:
         default:
             return await sendViaDefault(systemPrompt, userPrompt, settings.summarizerResponseLength);
@@ -273,7 +312,7 @@ async function sendViaDefault(systemPrompt, userPrompt, responseLength) {
  * the second argument causes the entire object to be stuffed into the message
  * content field, resulting in "Invalid input" / validation errors from the API.
  */
-async function sendViaProfile(profileId, systemPrompt, userPrompt, responseLength = 0, signal = null) {
+async function sendViaProfile(profileId, systemPrompt, userPrompt, responseLength = 0, signal = null, level = null) {
     if (!profileId) {
         throw new ConnectionError(
             'No Connection Profile selected. Please select one in Memory Clusters settings.',
@@ -317,8 +356,31 @@ async function sendViaProfile(profileId, systemPrompt, userPrompt, responseLengt
         const userLimit = Number.isFinite(requested) && requested > 0;
         const maxTokens = userLimit ? requested : LLM_DEFAULTS.profileMaxTokens;
 
+        // Thinking level: sent only to chat completion profiles, as SillyTavern's own
+        // reasoning_effort, which its backend turns into each provider's setting.
+        let thinking = null;
+        try {
+            const profile = context.extensionSettings?.connectionManager?.profiles?.find(p => p.id === profileId);
+            if (profile && context.CONNECT_API_MAP?.[profile.api]?.selected === 'openai') thinking = profileThinkingFields(level);
+        } catch { /* no thinking fields */ }
+        const refusedKey = `profile:${profileId}`;
+        if (thinkingRefused.has(refusedKey)) thinking = null;
+
         // Only the signal is set; ST merges it with its default request params.
-        let raw = await service.sendRequest(profileId, messages, maxTokens, signal ? { signal } : undefined);
+        const send = async (tokens) => {
+            if (!thinking) return service.sendRequest(profileId, messages, tokens, { signal });
+            try {
+                return await service.sendRequest(profileId, messages, tokens, { signal }, { ...thinking });
+            } catch (e) {
+                if (signal?.aborted) throw e;
+                console.warn(MODULE_NAME, 'The request with a thinking level failed; trying once without it.', e);
+                const raw = await service.sendRequest(profileId, messages, tokens, { signal });
+                thinkingRefused.add(refusedKey);
+                thinking = null;
+                return raw;
+            }
+        };
+        let raw = await send(maxTokens);
 
         // A reasoning model can spend the whole token limit thinking and return
         // { content: '', reasoning: '...' }. With the built-in limit, try once more
@@ -326,7 +388,7 @@ async function sendViaProfile(profileId, systemPrompt, userPrompt, responseLengt
         if (onlyThinking(raw) && !userLimit) {
             console.warn(MODULE_NAME, `The model thought for its whole ${maxTokens}-token limit and gave no answer. Trying once with ${LLM_DEFAULTS.thinkingRetryTokens}.`);
             try {
-                raw = await service.sendRequest(profileId, messages, LLM_DEFAULTS.thinkingRetryTokens, signal ? { signal } : undefined);
+                raw = await send(LLM_DEFAULTS.thinkingRetryTokens);
             } catch (e) {
                 if (signal?.aborted) throw e;
                 console.warn(MODULE_NAME, 'The larger request failed:', e);
@@ -410,7 +472,7 @@ async function sendViaProfile(profileId, systemPrompt, userPrompt, responseLengt
  * Send a request to a local Ollama instance using /api/chat.
  * Routes through ST's CORS proxy to avoid browser CORS restrictions.
  */
-async function sendViaOllama(url, model, systemPrompt, userPrompt, signal = null) {
+async function sendViaOllama(url, model, systemPrompt, userPrompt, signal = null, level = null) {
     if (!url) {
         throw new ConnectionError(
             'Ollama URL is not configured. Please set it in Memory Clusters settings.',
@@ -427,22 +489,34 @@ async function sendViaOllama(url, model, systemPrompt, userPrompt, signal = null
     const baseUrl = url.replace(/\/+$/, '');
     const targetUrl = `${baseUrl}/api/chat`;
 
+    const refusedKey = `ollama:${baseUrl}:${model}`;
+    const think = thinkingRefused.has(refusedKey) ? undefined : ollamaThink(level, model);
+    const post = (withThink) => fetchWithProxyFallback(targetUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: signal || undefined,
+        body: JSON.stringify({
+            model: model,
+            messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userPrompt },
+            ],
+            stream: false,
+            ...(withThink && think !== undefined ? { think } : {}),
+            options: { temperature: LLM_DEFAULTS.ollamaTemperature },
+        }),
+    });
+
     let response;
     try {
-        response = await fetchWithProxyFallback(targetUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: signal || undefined,
-            body: JSON.stringify({
-                model: model,
-                messages: [
-                    { role: 'system', content: systemPrompt },
-                    { role: 'user', content: userPrompt },
-                ],
-                stream: false,
-                options: { temperature: LLM_DEFAULTS.ollamaTemperature },
-            }),
-        });
+        response = await post(true);
+        // A model without thinking answers `think` with 400 ("does not support thinking").
+        if (think !== undefined && (response.status === 400 || response.status === 422)) {
+            console.warn(MODULE_NAME, `Ollama refused think=${JSON.stringify(think)} (${response.status}); trying without it.`);
+            const retry = await post(false);
+            if (retry.ok) thinkingRefused.add(refusedKey);
+            response = retry;
+        }
     } catch (error) {
         if (error?.name === 'AbortError') throw error;
         throw new ConnectionError(
@@ -522,7 +596,7 @@ export async function fetchOllamaModels(url) {
  * Routes through ST's CORS proxy for local endpoints.
  * Cloud endpoints skip the proxy since they have CORS headers.
  */
-async function sendViaOpenAI(url, apiKey, model, systemPrompt, userPrompt, maxTokens, signal = null, onActivity = null) {
+async function sendViaOpenAI(url, apiKey, model, systemPrompt, userPrompt, maxTokens, signal = null, onActivity = null, level = null) {
     if (!url) {
         throw new ConnectionError(
             'OpenAI Compatible URL is not configured. Please set it in Memory Clusters settings.',
@@ -574,19 +648,31 @@ async function sendViaOpenAI(url, apiKey, model, systemPrompt, userPrompt, maxTo
         requestBody.max_tokens = tokenLimit;
     }
 
+    const refusedKey = `openai:${baseUrl}:${model}`;
+    const thinking = thinkingRefused.has(refusedKey) ? null : openaiThinkingFields(level, baseUrl);
     const body = JSON.stringify(requestBody);
+    const thinkingBody = thinking ? JSON.stringify({ ...requestBody, ...thinking }) : null;
 
     // Always try ST's CORS proxy first, then a direct request. Remote providers
     // are the ones most likely to fail a browser CORS check, so they must not
     // skip the proxy (PR #35, accidentally reverted in 96db242).
     let response;
     try {
-        response = await fetchWithProxyFallback(endpoint, {
+        const post = (b) => fetchWithProxyFallback(endpoint, {
             method: 'POST',
             headers: headers,
-            body: body,
+            body: b,
             signal: signal || undefined,
         });
+        response = await post(thinkingBody || body);
+        // Some providers refuse fields they don't know with 400 or 422. Try once without them.
+        if (thinkingBody && (response.status === 400 || response.status === 422)) {
+            const why = await response.text().catch(() => '');
+            console.warn(MODULE_NAME, `The endpoint refused the thinking level (${response.status}): ${why.slice(0, 200)}. Trying without it.`);
+            const retry = await post(body);
+            if (retry.ok) thinkingRefused.add(refusedKey);
+            response = retry;
+        }
     } catch (error) {
         if (error?.name === 'AbortError') throw error;
         throw new ConnectionError(

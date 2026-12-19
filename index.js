@@ -26,6 +26,7 @@ import {
     populateProfileDropdown,
     fetchOllamaModels,
     getConnectionDisplayName,
+    thinkingLevel,
 } from './connectionutil.js';
 import * as Vec from './embeddings.js';
 import * as Lore from './lorebook.js';
@@ -392,6 +393,7 @@ const defaultSettings = Object.freeze({
     openaiModel: '',
     openaiMaxTokens: 0,
     summarizerResponseLength: 0,
+    memoryThinking: 'default',  // memory model thinking: default (send nothing), off, low, medium, high, xhigh
     reasoningTags: '',          // extra thinking tags to remove from the memory model's replies, comma-separated
     requestTimeoutSeconds: 180,
 
@@ -944,6 +946,24 @@ function snapshotPromptToggles() {
     return snap;
 }
 
+/**
+ * Main API only: set SillyTavern's own Reasoning Effort (and "Request model reasoning")
+ * for the length of a memory request, and give back what to restore. Chat Completion only;
+ * the backend turns the level into each provider's setting.
+ */
+function applyMainThinking(level) {
+    if (!level) return null;
+    try {
+        const ctx = SillyTavern.getContext();
+        const cs = ctx.chatCompletionSettings;
+        if (ctx.mainApi !== 'openai' || !cs) return null;
+        const saved = { reasoning_effort: cs.reasoning_effort, show_thoughts: cs.show_thoughts };
+        cs.reasoning_effort = level === 'off' ? 'min' : level;
+        cs.show_thoughts = level !== 'off';
+        return () => { cs.reasoning_effort = saved.reasoning_effort; cs.show_thoughts = saved.show_thoughts; };
+    } catch { return null; }
+}
+
 function setPromptToggles(snap, enabled) {
     try {
         const pm = SillyTavern.getContext().promptManager;
@@ -1104,6 +1124,7 @@ async function callLLM(systemPrompt, prompt, { failMessage = '' } = {}) {
     const isDefault = !s.connectionSource || s.connectionSource === SOURCE.DEFAULT;
     const snap = isDefault ? snapshotPromptToggles() : null;
     if (isDefault) setPromptToggles(snap, false);
+    const restoreThinking = isDefault ? applyMainThinking(thinkingLevel(s)) : null;
 
     abortController = new AbortController();
     const { signal } = abortController;
@@ -1136,6 +1157,7 @@ async function callLLM(systemPrompt, prompt, { failMessage = '' } = {}) {
     } finally {
         abortController = null;
         if (isDefault) setPromptToggles(snap, null);
+        restoreThinking?.();
     }
 }
 

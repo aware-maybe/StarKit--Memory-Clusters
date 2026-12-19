@@ -325,6 +325,16 @@
                     <option value="openai">OpenAI-compatible</option>
                 </select>
 
+                <label title="How much the memory model thinks before it answers. Less thinking is faster and uses fewer tokens. &quot;Model's own setting&quot; sends nothing, so your preset or provider decides. Main API: works with Chat Completion only, and changes Reasoning Effort just for memory requests. Some models can't think at all, and some always think. If a provider refuses the setting, the request is sent again without it.">Thinking</label>
+                <select class="text_pole" data-setting="memoryThinking">
+                    <option value="default">Model's own setting</option>
+                    <option value="off">Off</option>
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="xhigh">XHigh</option>
+                </select>
+
                 <div class="mc-conn-block" data-source="default">
                     <label>Response length (tokens, 0 = preset default)</label>
                     <input class="text_pole" type="number" min="0" max="32000" data-setting="summarizerResponseLength">
