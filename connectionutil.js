@@ -33,7 +33,26 @@ const LLM_DEFAULTS = Object.freeze({
     profileMaxTokens:     4096,   // Connection Profile response limit when Summarizer Response Length is 0.
                                   // Requests are not streamed, and some providers reject non-streamed
                                   // requests with max_tokens > 4096 (see issue #6).
+    thinkingRetryTokens:  8192,   // One more try when a reasoning model used the whole default limit thinking.
 });
+
+/** The reply has thinking but no answer: the model ran out of tokens (or stopped) while still thinking. */
+function onlyThinking(raw) {
+    return !!raw && typeof raw === 'object' && typeof raw.content === 'string' && !raw.content.trim()
+        && typeof raw.reasoning === 'string' && !!raw.reasoning.trim();
+}
+
+function thinkingOnlyError(limit, source) {
+    const where = source === 'profile'
+        ? 'Raise "Response length" in the Memory Clusters connection settings, or lower the reasoning effort in that profile\'s preset.'
+        : limit
+            ? 'Raise "Max tokens" in the Memory Clusters connection settings, set it to 0 for no limit, or use a model or setting with less thinking.'
+            : 'The provider\'s own limit was reached. Use a model or setting with less thinking, or set "Max tokens" higher than the provider default.';
+    return new ConnectionError(
+        `The memory model spent its whole reply on thinking and gave no answer${limit ? ` (limit: ${limit} tokens)` : ''}. ${where}`,
+        { retryable: false }
+    );
+}
 
 // ─── Custom Error Class ──────────────────────────────────────────────
 
@@ -295,10 +314,25 @@ async function sendViaProfile(profileId, systemPrompt, userPrompt, responseLengt
         ];
 
         const requested = parseInt(responseLength, 10);
-        const maxTokens = Number.isFinite(requested) && requested > 0 ? requested : LLM_DEFAULTS.profileMaxTokens;
+        const userLimit = Number.isFinite(requested) && requested > 0;
+        const maxTokens = userLimit ? requested : LLM_DEFAULTS.profileMaxTokens;
 
         // Only the signal is set; ST merges it with its default request params.
-        const raw = await service.sendRequest(profileId, messages, maxTokens, signal ? { signal } : undefined);
+        let raw = await service.sendRequest(profileId, messages, maxTokens, signal ? { signal } : undefined);
+
+        // A reasoning model can spend the whole token limit thinking and return
+        // { content: '', reasoning: '...' }. With the built-in limit, try once more
+        // with room to finish; a limit the user set is kept as it is.
+        if (onlyThinking(raw) && !userLimit) {
+            console.warn(MODULE_NAME, `The model thought for its whole ${maxTokens}-token limit and gave no answer. Trying once with ${LLM_DEFAULTS.thinkingRetryTokens}.`);
+            try {
+                raw = await service.sendRequest(profileId, messages, LLM_DEFAULTS.thinkingRetryTokens, signal ? { signal } : undefined);
+            } catch (e) {
+                if (signal?.aborted) throw e;
+                console.warn(MODULE_NAME, 'The larger request failed:', e);
+            }
+        }
+        if (onlyThinking(raw)) throw thinkingOnlyError(userLimit ? maxTokens : LLM_DEFAULTS.thinkingRetryTokens, 'profile');
 
         // Debug: log what we actually got back
         console.log(MODULE_NAME, 'Profile sendRequest returned:', typeof raw, raw);
@@ -588,6 +622,8 @@ async function sendViaOpenAI(url, apiKey, model, systemPrompt, userPrompt, maxTo
     const decoder = new TextDecoder();
     let fullContent = '';
     let buffer = '';
+    let sawReasoning = false;
+    let finishReason = '';
 
     try {
         while (true) {
@@ -611,10 +647,13 @@ async function sendViaOpenAI(url, apiKey, model, systemPrompt, userPrompt, maxTo
 
                 try {
                     const parsed = JSON.parse(data);
-                    const delta = parsed.choices?.[0]?.delta?.content;
+                    const choice = parsed.choices?.[0];
+                    const delta = choice?.delta?.content;
                     if (delta) {
                         fullContent += delta;
                     }
+                    if (choice?.delta?.reasoning_content || choice?.delta?.reasoning) sawReasoning = true;
+                    if (choice?.finish_reason) finishReason = choice.finish_reason;
                 } catch (e) {
                     // Skip unparseable chunks (comments, keep-alive, etc.)
                 }
@@ -624,6 +663,9 @@ async function sendViaOpenAI(url, apiKey, model, systemPrompt, userPrompt, maxTo
         reader.releaseLock();
     }
 
+    if (!fullContent.trim() && sawReasoning) {
+        if (finishReason === 'length' || tokenLimit) throw thinkingOnlyError(tokenLimit, 'openai');
+    }
     if (!fullContent.trim()) {
         throw new ConnectionError(
             'OpenAI Compatible endpoint returned an empty response (streaming).',
