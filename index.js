@@ -313,6 +313,7 @@ const defaultSettings = Object.freeze({
     bookMode: 'per_chat',       // 'per_chat' | 'fixed'
     bookPrefix: 'Memories - ',
     fixedBookName: 'Memory Clusters',
+    useChatSlot: false,         // link the memory lorebook as the chat lorebook (off: World Info is handed its entries directly)
     hideBooks: false,           // take this extension's per-chat lorebooks out of SillyTavern's lorebook menus
     ownBooks: [],               // names of the per-chat lorebooks this extension made
     activation: ACTIVATION.VECTOR,
@@ -567,27 +568,92 @@ function intendedBookName() {
     return sanitizeBookName(`${s.bookPrefix || ''}${currentChatId()}`);
 }
 
+/** True if World Info can be handed extra entries (SillyTavern's WORLDINFO_ENTRIES_LOADED event). */
+function canAddLore() {
+    const ctx = SillyTavern.getContext();
+    return !!(ctx.eventTypes || ctx.event_types)?.WORLDINFO_ENTRIES_LOADED;
+}
+
 /**
- * The lorebook this chat writes to, created and bound on first use. If the chat
- * already has a different chat lorebook, memories go into that one, since a
- * chat can only have one.
+ * Whether the memory lorebook takes the chat's one chat-lorebook slot. Off by default:
+ * World Info is then handed the memory entries itself (see addMemoryLore), and the slot
+ * stays free for the user's own chat lorebook. SillyTavern without that event uses the slot.
+ */
+function usesChatSlot() {
+    return !!getSettings().useChatSlot || !canAddLore();
+}
+
+/** A lorebook this extension made for memories: a per-chat one, or the shared one. */
+function isMemoryBook(name) {
+    if (!name) return false;
+    const s = getSettings();
+    return isOwnBook(name) || name === intendedBookName()
+        || name === sanitizeBookName(s.fixedBookName || defaultSettings.fixedBookName);
+}
+
+/**
+ * Put the memory lorebook where World Info reads it. With the slot: link it as the chat
+ * lorebook (force: also in place of another memory lorebook, such as the one a branch
+ * was copied from; never in place of the user's own). Without: take a memory lorebook
+ * out of the slot, so the user's own chat lorebook can go there.
+ */
+async function placeBook(name, { force = false } = {}) {
+    const bound = Lore.chatBoundBook();
+    try {
+        if (usesChatSlot()) {
+            if (!bound || !Lore.bookExists(bound) || (force && bound !== name && isMemoryBook(bound))) await Lore.bindToChat(name);
+        } else if (bound && isMemoryBook(bound)) {
+            await Lore.unbindFromChat(bound);
+            log(`Took "${bound}" out of the chat lorebook slot; World Info is handed its entries directly.`);
+        }
+    } catch (e) {
+        console.warn(LOG, 'Could not link or unlink the chat lorebook:', e);
+    }
+}
+
+/**
+ * World Info is about to scan: add this chat's memory entries to its chat lore, unless
+ * the memory lorebook is linked already (chat, global, character or persona), so nothing
+ * is sent twice. They are scanned like any linked lorebook's entries. This also covers
+ * "link as the chat lorebook" being on while the slot holds the user's own lorebook.
+ */
+async function addMemoryLore(lists) {
+    try {
+        if (!lists || !Array.isArray(lists.chatLore)) return;
+        const name = SillyTavern.getContext().chatMetadata?.[MODULE]?.bookName;
+        if (!name || !Lore.bookExists(name) || Lore.chatBoundBook() === name) return;
+        const linked = ['globalLore', 'characterLore', 'chatLore', 'personaLore']
+            .some(k => Array.isArray(lists[k]) && lists[k].some(e => e?.world === name));
+        if (linked) return;
+        const data = await Lore.loadBook(name);
+        for (const entry of Object.values(data?.entries || {})) {
+            const { uid, ...rest } = entry;
+            lists.chatLore.push({ uid, world: name, ...rest });
+        }
+    } catch (e) {
+        console.warn(LOG, 'Could not add the memory entries to World Info:', e);
+    }
+}
+
+/**
+ * The lorebook this chat writes to, created on first use. Without the chat slot it is
+ * always the extension's own lorebook. With the slot, it is bound to the chat; if the chat
+ * already has a different chat lorebook, memories go into that one, since a chat can only have one.
  */
 async function ensureChatBook() {
     const store = getStore();
     if (!store) return null;
     if (store.bookName && Lore.bookExists(store.bookName)) {
-        await Lore.bindToChat(store.bookName).catch(() => {});
+        await placeBook(store.bookName, { force: true });
         return store.bookName;
     }
     const bound = Lore.chatBoundBook();
-    let name = bound && Lore.bookExists(bound) ? bound : intendedBookName();
-    if (getSettings().bookMode === 'fixed' && bound && bound !== name) {
-        name = bound;   // keep the user's chat book; a chat can only hold one
-    }
+    const slot = usesChatSlot();
+    let name = slot && bound && Lore.bookExists(bound) ? bound : intendedBookName();
     await Lore.ensureBook(name);
     if (getSettings().bookMode !== 'fixed' && name === intendedBookName()) rememberOwnBook(name);
-    if (!bound || !Lore.bookExists(bound)) await Lore.bindToChat(name);
     store.bookName = name;
+    await placeBook(name);
     await saveStore();
     log('Using lorebook', name);
     return name;
@@ -644,7 +710,7 @@ async function forkIfCopied() {
     store.chatId = id;
     store.bookName = newBook;
     delete store.sharedFork;
-    await Lore.bindToChat(newBook);
+    await placeBook(newBook, { force: true });
     // A branch from an earlier message: memories from after it are removed from the copy.
     store.trimAfterEnd = true;
     await saveStore();
@@ -4077,6 +4143,10 @@ function onSettingInput(el) {
     if (['enabled', 'paused', 'holdBackTurns', 'maxTurnsPerBatch', 'includeHidden'].includes(key)) updateUI();
     if (key === 'browserView' || key === 'browserSort') { if (editingUid !== null) closeEditor(); renderStatus(); }
     if (key === 'enabled' && !v) clearInjection();
+    if (key === 'useChatSlot') {
+        const name = getStore()?.bookName;
+        if (name && Lore.bookExists(name)) placeBook(name).then(() => updateUI());
+    }
     if (key === 'hideBooks' || (key === 'bookPrefix' && getSettings().hideBooks)) {
         clearTimeout(onSettingInput.hideTimer);
         onSettingInput.hideTimer = setTimeout(applyHideBooks, 400);
@@ -4390,6 +4460,9 @@ async function onChatChanged() {
         try {
             await forkIfCopied();
             await verifyHistory();
+            // Older chats had the memory lorebook in the chat slot: free it.
+            const name = SillyTavern.getContext().chatMetadata?.[MODULE]?.bookName;
+            if (name && !usesChatSlot() && Lore.bookExists(name)) await placeBook(name);
         } catch (e) {
             console.warn(LOG, 'Chat check failed:', e);
         }
@@ -4716,6 +4789,7 @@ function buildStarkitLookControls() {
     }
     if (event_types.GROUP_MEMBER_DRAFTED) eventSource.on(event_types.GROUP_MEMBER_DRAFTED, (chId) => { draftedChId = Number(chId); });
     if (event_types.GENERATION_ENDED) eventSource.on(event_types.GENERATION_ENDED, () => { draftedChId = null; });
+    if (event_types.WORLDINFO_ENTRIES_LOADED) eventSource.on(event_types.WORLDINFO_ENTRIES_LOADED, addMemoryLore);
     if (event_types.WORLDINFO_UPDATED) eventSource.on(event_types.WORLDINFO_UPDATED, (name) => { if (name === getStore()?.bookName) updateUI(); });
 
     registerSlashCommands();
