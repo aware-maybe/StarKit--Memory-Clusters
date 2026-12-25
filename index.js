@@ -113,7 +113,7 @@ Secrets and lies: if a character was told something untrue or one-sided, record 
 {{npc_rule}}
 {{user_rule}}
 
-Write each memory as one short sentence in third person, past tense, at most 35 words, naming people instead of using "you" or "I". One fact per memory. Skip small talk and anything already listed under what_each_character_already_knows unless it changed. When several characters learn the same thing, write a separate memory for each of them, phrased from their own position.
+Write each memory as one short sentence in third person, past tense, at most 35 words, naming people instead of using "you" or "I". One fact per memory. Skip small talk and anything already listed under what_each_character_already_knows unless it changed. When several characters learn the same thing in the same way (for example they were all there and saw it happen), write it once: put one of them in "character" and everyone else who shares it in "shared_with". Write separate memories when they learned it differently, for example when one saw it and another was only told, or when it means something different to each of them.
 
 For each memory also give:
 - importance: 1 to 10, how much it will matter to that character later. 1-3 small details; 4-6 useful facts; 7-8 plans, promises, debts, injuries, discoveries; 9-10 betrayals, deaths, deep secrets, life-changing events, or a real change in a relationship.
@@ -123,7 +123,7 @@ For each memory also give:
 Also list in active_threads every storyline that is active in this passage.
 
 Reply with JSON only, in this shape:
-{"active_threads":["<thread name>"],"memories":[{"character":"<exact name>","how":"experienced|witnessed|told","source":"<who told them, or empty>","memory":"<the memory>","importance":5,"thread":"<thread name>","entities":[{"name":"<name>","aliases":["<alias>"]}],"keys":["<search words>"]}]}
+{"active_threads":["<thread name>"],"memories":[{"character":"<exact name>","shared_with":["<other exact names who share this memory, or empty>"],"how":"experienced|witnessed|told","source":"<who told them, or empty>","memory":"<the memory>","importance":5,"thread":"<thread name>","entities":[{"name":"<name>","aliases":["<alias>"]}],"keys":["<search words>"]}]}
 If nobody learned anything new, still list active_threads and reply with an empty memories list.`;
 
 const DEFAULT_CONSOLIDATE_PROMPT = `<memories_of_{{character}}>
@@ -225,6 +225,52 @@ Rules:
 
 Reply with JSON only, giving the storyline for every number:
 {"assign":{"1":"<storyline>","2":"<storyline>"}}`;
+
+const LEGACY_EXTRACT_PROMPT_V2 = `<cast>
+{{cast}}
+</cast>
+
+<what_each_character_already_knows>
+{{known}}
+</what_each_character_already_knows>
+
+<existing_story_threads>
+{{threads}}
+</existing_story_threads>
+
+<new_passage>
+{{passage}}
+</new_passage>
+
+Update each character's personal memory using ONLY the new_passage.
+
+A character learns something only if they:
+- experienced or did it themselves,
+- witnessed it (they were present and could see or hear it), or
+- were told it (someone said it to them, they overheard it, or they read it).
+
+A character does NOT learn:
+- events that happened while they were absent, asleep, unconscious, or out of earshot;
+- another character's private thoughts, feelings or plans that were never said aloud or shown;
+- narration only the reader can see (scenes elsewhere, hidden motives, foreshadowing).
+
+Secrets and lies: if a character was told something untrue or one-sided, record that they were told it (for example "Bryn told Mara the vault was empty"), never as plain fact. A secret stays with only the characters who know it.
+
+{{npc_rule}}
+{{user_rule}}
+
+Write each memory as one short sentence in third person, past tense, at most 35 words, naming people instead of using "you" or "I". One fact per memory. Skip small talk and anything already listed under what_each_character_already_knows unless it changed. When several characters learn the same thing, write a separate memory for each of them, phrased from their own position.
+
+For each memory also give:
+- importance: 1 to 10, how much it will matter to that character later. 1-3 small details; 4-6 useful facts; 7-8 plans, promises, debts, injuries, discoveries; 9-10 betrayals, deaths, deep secrets, life-changing events, or a real change in a relationship.
+- thread: the storyline it belongs to, as a short name of 2-5 words. Reuse a name from existing_story_threads whenever it fits; only invent a new one for a genuinely new storyline.
+- entities: the named people, places, objects and groups it involves, each with the nicknames, titles or descriptions the story uses for them (for example {"name":"Gorin","aliases":["the guard","old Gorin"]}).
+- keys: 3-6 search words, including synonyms and related words a later scene might use (for example "sword, blade, weapon").
+Also list in active_threads every storyline that is active in this passage.
+
+Reply with JSON only, in this shape:
+{"active_threads":["<thread name>"],"memories":[{"character":"<exact name>","how":"experienced|witnessed|told","source":"<who told them, or empty>","memory":"<the memory>","importance":5,"thread":"<thread name>","entities":[{"name":"<name>","aliases":["<alias>"]}],"keys":["<search words>"]}]}
+If nobody learned anything new, still list active_threads and reply with an empty memories list.`;
 
 const LEGACY_EXTRACT_PROMPT_V1 = `<cast>
 {{cast}}
@@ -412,7 +458,7 @@ function getSettings() {
         if (s[k] === undefined) s[k] = structuredClone(defaultSettings[k]);
     }
     // Settings saved with an older default prompt move to the new default.
-    if (s.extractPrompt === LEGACY_EXTRACT_PROMPT_V1) s.extractPrompt = DEFAULT_EXTRACT_PROMPT;
+    if (s.extractPrompt === LEGACY_EXTRACT_PROMPT_V1 || s.extractPrompt === LEGACY_EXTRACT_PROMPT_V2) s.extractPrompt = DEFAULT_EXTRACT_PROMPT;
     if (s.consolidatePrompt === LEGACY_CONSOLIDATE_PROMPT_V1 || s.consolidatePrompt === LEGACY_CONSOLIDATE_PROMPT_V2) s.consolidatePrompt = DEFAULT_CONSOLIDATE_PROMPT;
     if (s.injectTemplate === LEGACY_INJECT_TEMPLATE_V1 || s.injectTemplate === LEGACY_INJECT_TEMPLATE_V2) s.injectTemplate = DEFAULT_INJECT_TEMPLATE;
     if (s.regroupPrompt === LEGACY_REGROUP_PROMPT_V1) s.regroupPrompt = DEFAULT_REGROUP_PROMPT;
@@ -730,6 +776,125 @@ function digestEntries(data) {
 function digestFor(data, charKey) {
     return digestEntries(data).find(e => e.memClusters.charKey === charKey) || null;
 }
+
+// ─── Shared memories ─────────────────────────────────────────────────
+//
+// A memory several characters share (they were all there) is kept as one copy
+// per character, so recall, merging and overviews stay per character. The
+// copies carry the same `share` id: an edit to one is made to all of them.
+
+/** The other copies of a shared memory. */
+function shareMates(data, e) {
+    const id = e?.memClusters?.share;
+    if (!id) return [];
+    return ourEntries(data).filter(x => x.uid !== e.uid && x.memClusters.share === id);
+}
+
+/** Drop a character's overview (unless you wrote it) so it is rewritten from their memories. */
+function dropDigest(data, charKey) {
+    for (const dg of digestEntries(data)) if (dg.memClusters.charKey === charKey && !dg.memClusters.edited) delete data.entries[dg.uid];
+}
+
+function memoryComment(name, text) {
+    return `🧠 ${name}: ${text.length > TUNING.commentPreview ? text.slice(0, TUNING.commentPreview) + '…' : text}`;
+}
+
+/** Give an entry its keyword fields for its character (cards: keywords; others: their name, then keywords). */
+function setEntryKeys(e, c, keys) {
+    if (c.kind === KIND.CARD) {
+        e.key = [...keys]; e.keysecondary = [];
+        e.characterFilter = { isExclude: false, names: [c.filter || c.key.replace(/^card:/, '')], tags: [] };
+    } else {
+        e.key = [c.name]; e.keysecondary = [...keys];
+        delete e.characterFilter;
+    }
+}
+
+/** A linked copy of memory entry e for character c: same words, date, storyline and place in the story. */
+function copyForCharacter(e, c, share) {
+    const copy = structuredClone(e);
+    delete copy.uid;
+    delete copy.displayIndex;
+    const m = copy.memClusters;
+    const memory = entryMemory(e);
+    Object.assign(m, { id: newId(), charKey: c.key, character: c.name, kind: c.kind, memory, share, edited: true, editedAt: Date.now() });
+    delete m.pinned;
+    copy.content = renderContent(c.name, memory, m.date);
+    copy.comment = memoryComment(c.name, memory);
+    setEntryKeys(copy, c, m.keys || []);
+    copy.constant = c.kind === KIND.CARD && !!getSettings().cardConstant;
+    return copy;
+}
+
+/**
+ * Make the shared-with list of memory entry e match `keys` (character keys, not e's own):
+ * a copy is added for each new one (or an existing identical memory is linked), and the
+ * copy of each one taken off is deleted. Returns who was added and removed.
+ */
+async function applySharing(data, e, keys, castMap) {
+    const m = e.memClusters;
+    const have = new Map(shareMates(data, e).map(x => [x.memClusters.charKey, x]));
+    const out = { added: [], removed: [], touched: new Set() };
+    for (const [key, x] of have) {
+        if (keys.has(key)) continue;
+        delete data.entries[x.uid];
+        dropDigest(data, key);
+        out.removed.push(x.memClusters.character);
+        out.touched.add(key);
+    }
+    const toAdd = [...keys].filter(k => k !== m.charKey && !have.has(k) && castMap.has(k));
+    if (toAdd.length && !m.share) m.share = newId();
+    for (const key of toAdd) {
+        const c = castMap.get(key);
+        const same = ourEntries(data).find(x => x.memClusters.charKey === key && norm(entryMemory(x)) === norm(entryMemory(e)));
+        if (same) same.memClusters.share = m.share;
+        else await Lore.addEntry(data, copyForCharacter(e, c, m.share));
+        dropDigest(data, key);
+        out.added.push(c.name);
+        out.touched.add(key);
+    }
+    if (!shareMates(data, e).length) delete m.share;
+    return out;
+}
+
+/** After e was edited: make the same change to the other copies of a shared memory. Returns the characters changed. */
+function syncMates(data, e) {
+    const m = e.memClusters;
+    const memory = entryMemory(e);
+    const touched = new Set();
+    for (const x of shareMates(data, e)) {
+        const xm = x.memClusters;
+        const textChanged = norm(entryMemory(x)) !== norm(memory);
+        Object.assign(xm, { memory, importance: m.importance, thread: m.thread, keys: [...(m.keys || [])] });
+        if (m.threadLocked) xm.threadLocked = true;
+        if (m.edited) { xm.edited = true; xm.editedAt = m.editedAt || Date.now(); }
+        if (m.date) xm.date = m.date; else delete xm.date;
+        if (m.dateGuess) xm.dateGuess = true; else delete xm.dateGuess;
+        x.content = renderContent(xm.character, memory, xm.date);
+        x.comment = memoryComment(xm.character, memory);
+        setEntryKeys(x, { key: xm.charKey, name: xm.character, kind: xm.kind, filter: x.characterFilter?.names?.[0] }, xm.keys);
+        if (textChanged) dropDigest(data, xm.charKey);
+        touched.add(xm.charKey);
+    }
+    return touched;
+}
+
+/** The "Shared with" boxes of the edit and add forms. */
+function shareFieldHtml(cast, ownerKey, sharedKeys = new Set()) {
+    const others = cast.filter(c => c.key !== ownerKey);
+    if (!others.length) return '';
+    return `<div class="mc-edit-share" title="Characters who were there too and remember this the same way. Each gets their own copy; an edit to one is made to all. Untick someone to take it out of their memories.">
+        <small>Shared with</small>
+        <div class="mc-edit-share-list">${others.map(c => `<label class="checkbox_label"><input type="checkbox" class="mc-edit-share-box" value="${escapeHtml(c.key)}" ${sharedKeys.has(c.key) ? 'checked' : ''}> <span>${escapeHtml(c.name)}</span></label>`).join('')}</div>
+    </div>`;
+}
+
+function readShareBoxes(f) {
+    return new Set(f.find('.mc-edit-share-box:checked').map((_, x) => x.value).get());
+}
+
+/** Share id -> names of the characters holding a copy; filled while the list is drawn. */
+let shareIndex = new Map();
 
 function renderDigest(character, text) {
     return `[What ${character} knows overall] ${text}`;
@@ -1321,6 +1486,8 @@ function parseMemories(raw) {
         .filter(m => m && typeof m.memory === 'string' && m.memory.trim())
         .map(m => ({
             character: typeof m.character === 'string' ? m.character.trim() : '',
+            sharedWith: (Array.isArray(m.shared_with) ? m.shared_with : typeof m.shared_with === 'string' ? m.shared_with.split(',') : [])
+                .filter(x => typeof x === 'string' && x.trim()).map(x => x.trim()).slice(0, 20),
             how: String(m.how || '').toLowerCase().trim(),
             source: typeof m.source === 'string' ? m.source.trim() : '',
             memory: Smart.limitWords(m.memory.trim().replace(/\s+/g, ' '), TUNING.maxMemoryWords),
@@ -1551,16 +1718,25 @@ async function processRange(start, end) {
     await Lore.mutateBook(bookName, async (bookData) => {
         const existing = new Set(ourEntries(bookData).map(e => `${e.memClusters.charKey}|${norm(e.memClusters.memory)}`));
         for (const [seq, m] of memories.entries()) {
-            const c = resolveCharacter(m.character, cast);
-            if (!c) continue;
-            const sig = `${c.key}|${norm(m.memory)}`;
-            if (existing.has(sig)) continue;
-            existing.add(sig);
+            // The character, and everyone the model says shares this memory: one linked copy each.
+            const owners = [];
+            for (const name of [m.character, ...m.sharedWith]) {
+                const c = resolveCharacter(name, cast);
+                if (!c || owners.some(o => o.key === c.key)) continue;
+                const sig = `${c.key}|${norm(m.memory)}`;
+                if (existing.has(sig)) continue;
+                existing.add(sig);
+                owners.push(c);
+            }
+            if (!owners.length) continue;
+            const share = owners.length > 1 ? newId() : null;
             const fromModel = modelDates ? m.date : '';
             const dated = { ...m, date: carriedDate || fromModel || forwardDate, dateGuess: !!fromModel };
-            await Lore.addEntry(bookData, entryFields(c, dated, batch.id, { seq, pos: start + Math.min(0.99, (seq + 1) / 200) }));
-            touched.add(c.key);
-            added++;
+            for (const c of owners) {
+                await Lore.addEntry(bookData, entryFields(c, dated, batch.id, { seq, pos: start + Math.min(0.99, (seq + 1) / 200), ...(share ? { share } : {}) }));
+                touched.add(c.key);
+                added++;
+            }
         }
     });
 
@@ -2643,7 +2819,7 @@ function memoryFieldsHtml(v, who) {
         </label>`;
 }
 
-function editFormHtml(e) {
+function editFormHtml(e, cast = [], sharedKeys = new Set()) {
     const m = e.memClusters;
     if (m.digest) {
         return `<div class="mc-edit-form" data-mode="edit" data-uid="${e.uid}">
@@ -2653,6 +2829,7 @@ function editFormHtml(e) {
     }
     return `<div class="mc-edit-form" data-mode="edit" data-uid="${e.uid}">
         ${memoryFieldsHtml({ ...m, memory: entryMemory(e) }, m.character)}
+        ${shareFieldHtml(cast, m.charKey, sharedKeys)}
         ${formButtons()}</div>`;
 }
 
@@ -2679,6 +2856,7 @@ function addFormHtml(cast, charKey) {
         ${fixed ? `<small><b>New memory for ${escapeHtml(fixed.name)}</b></small>` : '<small><b>New memory</b></small>'}
         ${picker}
         ${memoryFieldsHtml({ how: 'experienced', importance: 5 }, fixed?.name || 'the character')}
+        ${shareFieldHtml(cast, fixed?.key || '')}
         <small class="mc-hint">It's added as the newest memory; move it with the arrows or by dragging.</small>
         ${formButtons('Add')}</div>`;
 }
@@ -2691,7 +2869,9 @@ function wireForm(form) {
     });
     $(form).find('.mc-add-char').on('change', function () {
         $(form).find('.mc-add-newname').toggle(this.value === '__new');
-    });
+        // The character it is for can't also be in its shared-with list.
+        $(form).find('.mc-edit-share-box').each((_, x) => { $(x).closest('label').toggle(x.value !== this.value); if (x.value === this.value) x.checked = false; });
+    }).trigger('change');
     $(form).find('.mc-edit-text').trigger('focus');
     form.scrollIntoView({ block: 'nearest' });
     // A form taller than the list: keep its buttons in view.
@@ -2706,8 +2886,15 @@ async function openEditor(uid, anchor) {
     const e = data.entries[uid];
     if (!e?.memClusters) return;
     editingUid = uid;
+    const cast = addableCast(data);
+    // Characters holding a copy who are no longer in the cast still show, ticked.
+    const mates = shareMates(data, e);
+    for (const x of mates) {
+        const xm = x.memClusters;
+        if (!cast.some(c => c.key === xm.charKey)) cast.push({ key: xm.charKey, name: xm.character, kind: xm.kind, filter: x.characterFilter?.names?.[0] });
+    }
     const host = $(anchor).closest('li, .mc-digest');
-    host.addClass('mc-editing').hide().after(editFormHtml(e));
+    host.addClass('mc-editing').hide().after(editFormHtml(e, cast, new Set(mates.map(x => x.memClusters.charKey))));
     wireForm(host.next('.mc-edit-form')[0]);
 }
 
@@ -2801,8 +2988,13 @@ async function saveEdit(form) {
         toastr.info('A memory can\'t be empty. Use the bin icon to delete it instead.', TITLE);
         return;
     }
+    const shareShown = f.find('.mc-edit-share-box').length > 0;
+    const shareKeys = readShareBoxes(f);
+    const castList = addableCast(await Lore.loadBook(store.bookName));
+    const castMap = new Map(castList.map(c => [c.key, c]));
     let result = null;
-    await Lore.mutateBook(store.bookName, (d) => {
+    let sh = { added: [], removed: [], touched: new Set() };
+    await Lore.mutateBook(store.bookName, async (d) => {
         const e = d.entries[uid];
         if (!e?.memClusters) return;
         const m = e.memClusters;
@@ -2817,12 +3009,18 @@ async function saveEdit(form) {
         }
         const v = readMemoryForm(f, m.character);
         const textChanged = text !== entryMemory(e);
+        // Kept copies of a character no longer in the cast stay as they are.
+        if (shareShown) {
+            for (const x of shareMates(d, e)) if (!castMap.has(x.memClusters.charKey) && f.find(`.mc-edit-share-box[value="${CSS.escape(x.memClusters.charKey)}"]`).prop('checked')) castMap.set(x.memClusters.charKey, { key: x.memClusters.charKey, name: x.memClusters.character, kind: x.memClusters.kind });
+            sh = await applySharing(d, e, shareKeys, castMap);
+        }
+        const shareChanged = sh.added.length + sh.removed.length > 0;
         // Always recall is a setting, not a change to what the memory says.
         const pinChanged = v.pinned !== !!m.pinned;
         if (pinChanged) setPinned(e, v.pinned);
         const same = !textChanged && v.date === (m.date || '') && v.how === m.how && v.source === (m.source || '') && v.importance === clampImportance(m.importance)
             && v.thread === (m.thread || '') && v.keys.join('\n') === (m.keys || []).join('\n');
-        if (same) { result = pinChanged ? { m, pinOnly: true } : { unchanged: true, m }; return; }
+        if (same) { result = shareChanged ? { m, shareOnly: true } : pinChanged ? { m, pinOnly: true } : { unchanged: true, m }; return; }
         const onlyDate = !textChanged && v.how === m.how && v.source === (m.source || '') && v.importance === clampImportance(m.importance)
             && v.thread === (m.thread || '') && v.keys.join('\n') === (m.keys || []).join('\n');
         if (onlyDate) {
@@ -2830,6 +3028,7 @@ async function saveEdit(form) {
             if (v.date) m.date = v.date; else delete m.date;
             delete m.dateGuess;
             e.content = renderContent(m.character, m.memory, m.date);
+            for (const k of syncMates(d, e)) sh.touched.add(k);
             result = { m, dateOnly: true };
             return;
         }
@@ -2845,16 +3044,22 @@ async function saveEdit(form) {
         if (textChanged) {
             for (const dg of digestEntries(d)) if (dg.memClusters.charKey === m.charKey && !dg.memClusters.edited) delete d.entries[dg.uid];
         }
-        result = { m, textChanged };
+        const synced = syncMates(d, e);
+        for (const k of synced) sh.touched.add(k);
+        result = { m, textChanged, synced: synced.size };
     });
     closeEditor();
     if (!result) { toastr.warning('That memory no longer exists.', TITLE); updateUI(); return; }
     if (result.unchanged) { updateUI(); return; }
     const m = result.m;
+    const shareNote = [sh.added.length ? `Now shared with ${sh.added.join(', ')}.` : '', sh.removed.length ? `Taken out of ${sh.removed.join(', ')}'s memories.` : ''].filter(Boolean).join(' ');
+    if (sh.touched.size) await indexCharacters(store.bookName, [...sh.touched]);
+    if (result.shareOnly) { toastr.success(shareNote, TITLE, { timeOut: 4000 }); updateUI(); return; }
+    if (shareNote) toastr.info(shareNote, TITLE, { timeOut: 4000 });
     toastr.success(result.pinOnly ? pinMessage(m)
         : result.dateOnly
         ? (m.date ? `Dated a memory of ${m.character} "${m.date}".` : `Removed the in-story date from a memory of ${m.character}.`)
-        : `Saved your edit to ${m.digest ? 'the overview' : 'a memory'} of ${m.character}.`, TITLE, { timeOut: 3000 });
+        : `Saved your edit to ${m.digest ? 'the overview' : 'a memory'} of ${m.character}${result.synced ? ` and to the ${result.synced === 1 ? 'copy' : `${result.synced} copies`} it shares with others` : ''}.`, TITLE, { timeOut: 3000 });
     if (!m.digest && result.textChanged) await indexCharacters(store.bookName, [m.charKey]);
     updateUI();
 }
@@ -2883,6 +3088,9 @@ async function saveAdd(form) {
 
     const v = readMemoryForm(f, c.name);
     if (!v.memory) { toastr.info('Write what the character remembers first.', TITLE); return; }
+    const shareKeys = readShareBoxes(f);
+    shareKeys.delete(c.key);
+    const castMap = new Map(cast.map(x => [x.key, x]));
 
     const bookName = await ensureChatBook();
     let added = null;
@@ -2899,16 +3107,17 @@ async function saveAdd(form) {
         else place = { anchor: POS, frac: SillyTavern.getContext().chat.length };
         const fields = entryFields(c, { ...v, entities: entitiesFromKeys(v.keys) }, null, { edited: true, manual: true, ...(v.thread ? { threadLocked: true } : {}) });
         setPlace(fields.memClusters, place, starts);
-        await Lore.addEntry(d, fields);
+        const entry = await Lore.addEntry(d, fields);
         for (const dg of digestEntries(d)) if (dg.memClusters.charKey === c.key && !dg.memClusters.edited) delete d.entries[dg.uid];
-        added = { c };
+        const sh = shareKeys.size ? await applySharing(d, entry, shareKeys, castMap) : { added: [], touched: new Set() };
+        added = { c, sh };
     });
     if (added?.dupe) { toastr.info(`${c.name} already has that memory.`, TITLE); return; }
     closeEditor();
-    toastr.success(`Added a memory for ${c.name}.`, TITLE, { timeOut: 3000 });
+    toastr.success(`Added a memory for ${c.name}${added.sh.added.length ? `, shared with ${added.sh.added.join(', ')}` : ''}.`, TITLE, { timeOut: 3000 });
     // Keep the new character's group open so the memory is visible.
     openAfterRender = c.key;
-    await indexCharacters(bookName, [c.key]);
+    await indexCharacters(bookName, [c.key, ...added.sh.touched]);
     updateUI();
 }
 
@@ -4025,6 +4234,11 @@ async function renderStatus() {
     let data = null;
     if (store.bookName && Lore.bookExists(store.bookName)) data = await Lore.loadBook(store.bookName);
     const entries = ourEntries(data);
+    shareIndex = new Map();
+    for (const e of entries) {
+        const id = e.memClusters.share;
+        if (id) shareIndex.set(id, [...(shareIndex.get(id) || []), e.memClusters.character]);
+    }
     renderCharList(data);
     const groups = new Map();
     for (const e of entries) {
@@ -4097,7 +4311,7 @@ function memoryLi(e, i, count, { canMove, showWho = false }) {
             <i class="fa-solid fa-chevron-down mc-down ${i === count - 1 ? 'mc-off' : ''}" data-uid="${e.uid}" title="Move later"></i>
         </span>` : ''}
         <i class="fa-solid ${HOW_ICONS[m.how] || 'fa-circle'}" title="${escapeHtml(info)}"></i>
-        <span title="${escapeHtml(info)}">${showWho ? `<b class="mc-who">${escapeHtml(m.character)}</b> ` : ''}${m.date ? `<small class="mc-date${m.dateGuess ? ' mc-date-guess' : ''}" title="${m.dateGuess ? 'In-story date, written by the memory model: check it, and change it in the editor or the Dates section if it is wrong' : 'In-story date'}">${m.dateGuess ? '<i class="fa-solid fa-wand-magic-sparkles"></i> ' : ''}${escapeHtml(m.date)}</small> ` : ''}${escapeHtml(entryMemory(e))}${m.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}${(m.importance || 0) >= 8 ? ' <i class="fa-solid fa-star mc-important" title="important"></i>' : ''}${m.manual ? ' <i class="fa-solid fa-user-plus mc-edited" title="added by you: kept if messages are rolled back, never merged"></i>' : m.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you: kept if its messages are rolled back, never merged"></i>' : ''}</span>
+        <span title="${escapeHtml(info)}">${showWho ? `<b class="mc-who">${escapeHtml(m.character)}</b> ` : ''}${m.date ? `<small class="mc-date${m.dateGuess ? ' mc-date-guess' : ''}" title="${m.dateGuess ? 'In-story date, written by the memory model: check it, and change it in the editor or the Dates section if it is wrong' : 'In-story date'}">${m.dateGuess ? '<i class="fa-solid fa-wand-magic-sparkles"></i> ' : ''}${escapeHtml(m.date)}</small> ` : ''}${escapeHtml(entryMemory(e))}${m.consolidated ? ' <i class="fa-solid fa-layer-group" title="merged"></i>' : ''}${(shareIndex.get(m.share)?.length || 0) > 1 ? ` <i class="fa-solid fa-people-group mc-shared" title="Shared with ${escapeHtml(shareIndex.get(m.share).filter(n => n !== m.character).join(', '))}: an edit is made to every copy"></i>` : ''}${(m.importance || 0) >= 8 ? ' <i class="fa-solid fa-star mc-important" title="important"></i>' : ''}${m.manual ? ' <i class="fa-solid fa-user-plus mc-edited" title="added by you: kept if messages are rolled back, never merged"></i>' : m.edited ? ' <i class="fa-solid fa-user-pen mc-edited" title="edited by you: kept if its messages are rolled back, never merged"></i>' : ''}</span>
         <i class="fa-solid fa-thumbtack mc-pin ${m.pinned ? 'mc-pin-on' : ''}" data-uid="${e.uid}" title="${m.pinned ? 'Always recalled: sent with every reply. Tap to stop.' : 'Tap to always recall this memory, even when recall would not pick it.'}"></i>
         <i class="fa-solid fa-pen mc-edit" data-uid="${e.uid}" title="Edit this memory"></i>
         <i class="fa-solid fa-trash-can mc-del" data-uid="${e.uid}" title="Delete this memory"></i>

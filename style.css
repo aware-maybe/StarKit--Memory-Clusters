@@ -175,6 +175,9 @@
 .memory-clusters-settings .mc-pin { opacity: 0.3; transform: rotate(45deg); transition: transform 0.15s; }
 .memory-clusters-settings .mc-pin.mc-pin-on { opacity: 1; transform: none; color: var(--SmartThemeQuoteColor, #e0a040); }
 .memory-clusters-settings .mc-edit-pin-label { flex-direction: row !important; align-items: center; gap: 6px; }
+.memory-clusters-settings .mc-edit-share-list { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.memory-clusters-settings .mc-edit-share-list .checkbox_label { flex-direction: row !important; align-items: center; gap: 6px; }
+.memory-clusters-settings .mc-shared { opacity: 0.7; font-size: 0.85em; }
 
 .memory-clusters-settings .mc-del:hover,
 .memory-clusters-settings .mc-edit:hover,
