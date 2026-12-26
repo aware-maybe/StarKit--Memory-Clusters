@@ -91,7 +91,7 @@ The section lists everyone who has memories in this chat, with how many each one
 
 ## 💫Overviews
 
-Each character can keep an "overview". This is a short summary of everything they know: important facts, how they feel about others, promises, secrets, and things that aren't settled yet. It is sent every time they recall, so the character keeps the big picture even when the search misses something. With Keyword, it becomes a lorebook entry that is always on.
+Each character can keep an "overview". This is a short summary of everything they know: important facts, how they feel about others, promises, secrets, and things that aren't settled yet. It is sent every time they recall, so the character keeps the big picture even when the search misses something. With Keyword, it becomes a lorebook entry that is always on. An overview is only written again when the memories it came from change. Opening a chat never rewrites it. If an overview gets taken out but its memories are the same, the old one is put back without asking the model. If writing an overview fails, it is not tried again on every open. It waits until the memories change, or 12 hours have passed.
 
 The first overview is written once a character has 8 memories. It is rewritten after every 12 new ones. You can change both numbers. Each rewrite sends one request to the memory model. If memories are deleted or undone, the overview is written again so it doesn't keep a fact that is gone. If you edited the overview yourself, your version is kept and used as the starting point for the next rewrite. When a lot of messages are waiting to be read, like when you open an old chat, the overview waits until all of them are read. Then it is written once.
 

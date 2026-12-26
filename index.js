@@ -52,7 +52,8 @@ const TUNING = Object.freeze({
     generationIdleSettle: 1_500,   // ms ST must stay idle before we start
     messageReceivedDelay: 500,
     catchUpBatches: 3,        // with this many batches waiting, it is a catch-up (see catchUp)
-    catchUpMergeRounds: 30,   // most merge requests per character at the end of a catch-up
+    catchUpMergeRounds: 30,
+    digestRetryHours: 12,       // a failed overview is asked for again after this long, if its memories didn't change   // most merge requests per character at the end of a catch-up
     verifyDelay: 800,              // debounce for edits / deletions / swipes
     recallTimeout: 20_000,         // ms before vector recall gives up and uses recent memories
     maxMemoryWords: 60,
@@ -1962,6 +1963,45 @@ function mergeGroups(data, mine, s = getSettings()) {
  * enough new memories. Recall always sends it, so the character keeps the big
  * picture even when the search misses something.
  */
+/**
+ * What an overview was written from: the words, dates and importance of the
+ * character's memories, in any order. Same basis, same overview.
+ */
+function digestBasis(mine) {
+    return Vec.hashText(mine.map(e => `${clampImportance(e.memClusters.importance)}|${norm(datedMemory(e))}`).sort().join('\n'));
+}
+
+/** This chat's store, if it belongs to that lorebook (overviews are kept there between opens). */
+function storeFor(bookName) {
+    const store = getStore();
+    return store && store.bookName === bookName ? store : null;
+}
+
+async function writeDigest(bookName, c, text, updatedAt, basis) {
+    const s = getSettings();
+    await Lore.mutateBook(bookName, async (bookData) => {
+        for (const e of digestEntries(bookData)) if (e.memClusters.charKey === c.key) delete bookData.entries[e.uid];
+        const fields = {
+            comment: `🧠 ${c.name}: overview`,
+            content: renderDigest(c.name, text),
+            key: [c.name],
+            keysecondary: [],
+            constant: true,
+            disable: s.activation !== ACTIVATION.KEYWORD,
+            position: Number(s.wiPosition),
+            depth: Number(s.wiDepth),
+            role: Number(s.wiRole),
+            order: Number(s.wiOrder) - 1,
+            excludeRecursion: true,
+            preventRecursion: true,
+            addMemo: true,
+            memClusters: { id: newId(), digest: true, charKey: c.key, character: c.name, kind: c.kind, text, updatedAt, basis, created: Date.now() },
+        };
+        if (c.kind === KIND.CARD && c.filter) fields.characterFilter = { isExclude: false, names: [c.filter], tags: [] };
+        await Lore.addEntry(bookData, fields);
+    });
+}
+
 async function maybeUpdateDigest(bookName, charKey, { force = false } = {}) {
     const s = getSettings();
     if (!s.digestEnabled) return false;
@@ -1969,6 +2009,22 @@ async function maybeUpdateDigest(bookName, charKey, { force = false } = {}) {
     const mine = ourEntries(data).filter(e => e.memClusters.charKey === charKey).sort(byStoryOrder);
     if (!mine.length || (!force && mine.length < Number(s.digestMinMemories))) return false;
     const old = digestFor(data, charKey);
+    const basis = digestBasis(mine);
+    const own = storeFor(bookName);
+    const c = { key: charKey, name: mine[0].memClusters.character, kind: mine[0].memClusters.kind, filter: mine[0].characterFilter?.names?.[0] };
+    // No overview in the lorebook, but one was written before from exactly these memories
+    // (it was taken out by an undo, an edit put back, or a re-read with the same result): use it again.
+    const kept = own?.digestKept?.[charKey];
+    if (!old && !force && kept?.text && kept.basis === basis) {
+        await writeDigest(bookName, c, kept.text, kept.updatedAt || 0, basis);
+        log(`Overview for ${c.name} put back: its memories are unchanged.`);
+        return true;
+    }
+    // The last try for these exact memories failed: wait until they change (a new memory, an edit,
+    // a merge), or until TUNING.digestRetryHours have passed, instead of asking on every open.
+    const failed = own?.digestFailed?.[charKey];
+    if (!force && failed?.basis === basis && Date.now() - (failed.at || 0) < TUNING.digestRetryHours * 3600_000) return false;
+    if (old?.memClusters.basis === basis && !force) return false;
     const since = old?.memClusters.updatedAt || 0;
     const newer = mine.filter(e => timeKey(e) > since);
     if (old && !force && newer.length < Math.max(1, Number(s.digestEvery) || 1)) return false;
@@ -1989,30 +2045,21 @@ async function maybeUpdateDigest(bookName, charKey, { force = false } = {}) {
     setStatus(`Writing ${meta0.character}'s overview…`);
     const raw = await callLLM(s.systemPrompt || DEFAULT_SYSTEM_PROMPT, prompt);
     const text = Smart.limitWords(cleanReply(raw).replace(/^```\w*|```$/g, '').trim().replace(/\s+/g, ' '), Math.round((Number(s.digestWords) || 200) * 1.5));
-    if (!text) return false;
+    const still = storeFor(bookName);
+    if (!text) {
+        // Remember the failure, so opening the chat again doesn't ask again for the same memories.
+        if (still) { still.digestFailed = { ...(still.digestFailed || {}), [charKey]: { basis, at: Date.now() } }; await saveStore(); }
+        log(`Overview for ${c.name} not written; tried again once ${c.name}'s memories change.`);
+        return false;
+    }
 
-    const c = { key: charKey, name: meta0.character, kind: meta0.kind, filter: mine[0].characterFilter?.names?.[0] };
-    await Lore.mutateBook(bookName, async (bookData) => {
-        for (const e of digestEntries(bookData)) if (e.memClusters.charKey === charKey) delete bookData.entries[e.uid];
-        const fields = {
-            comment: `🧠 ${c.name}: overview`,
-            content: renderDigest(c.name, text),
-            key: [c.name],
-            keysecondary: [],
-            constant: true,
-            disable: s.activation !== ACTIVATION.KEYWORD,
-            position: Number(s.wiPosition),
-            depth: Number(s.wiDepth),
-            role: Number(s.wiRole),
-            order: Number(s.wiOrder) - 1,
-            excludeRecursion: true,
-            preventRecursion: true,
-            addMemo: true,
-            memClusters: { id: newId(), digest: true, charKey, character: c.name, kind: c.kind, text, updatedAt: mine.reduce((mx, e) => Math.max(mx, timeKey(e)), 0), created: Date.now() },
-        };
-        if (c.kind === KIND.CARD && c.filter) fields.characterFilter = { isExclude: false, names: [c.filter], tags: [] };
-        await Lore.addEntry(bookData, fields);
-    });
+    const updatedAt = mine.reduce((mx, e) => Math.max(mx, timeKey(e)), 0);
+    await writeDigest(bookName, c, text, updatedAt, basis);
+    if (still) {
+        if (still.digestFailed) delete still.digestFailed[charKey];
+        still.digestKept = { ...(still.digestKept || {}), [charKey]: { text, basis, updatedAt } };
+        await saveStore();
+    }
     log(`Overview written for ${c.name}`);
     return true;
 }
