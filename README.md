@@ -87,6 +87,10 @@ You can also choose whether to track named side characters and your own persona,
 
 The section lists everyone who has memories in this chat, with how many each one has. Tap a character to open their settings. "Clear all memories" deletes all of that character's memories, but keeps them in the list, and they keep getting new memories. "Remove" deletes their memories too, and they get no new ones in this chat, even when old messages are read again. Removing a card only affects this chat. The card itself and your other chats don't change. Both buttons ask first.
 
+**One person, two characters.** Sometimes the memory model splits one person in two, like "Gorin" and "Captain Gorin". To fix this, tap one of them and press "Same person as…". Pick the other one and the name to keep. All the memories then go to that one character. If both had the same memory, only one is kept. The old name is saved as another name for them in this chat. New memories under the old name go to the right character, even when old messages are read again or you rebuild. The memory model is told about it too. A card or your persona always keeps its own name.
+
+When two names look alike, or the memory model noted one as a nickname of the other, the list asks if they may be the same person. Nothing is combined until you say so. Press "Not the same" and it won't ask about those two again. The two can't be split apart again after you combine them. You can take the other name off with the x next to it. The old memories stay where they are, but someone with that name then counts as a new character.
+
 "Add a character" asks for a name and gives that character memories in this chat. This works even when side character tracking is off, so you can track only the side characters you choose. Type the name of someone you removed to bring them back. Their old memories don't come back, but they get new ones. Who you added and removed is saved with the chat.
 
 ## 💫Overviews

@@ -53,6 +53,7 @@ const TUNING = Object.freeze({
     messageReceivedDelay: 500,
     catchUpBatches: 3,        // with this many batches waiting, it is a catch-up (see catchUp)
     catchUpMergeRounds: 30,
+    castOthersMax: 30,          // known side characters not named in the passage that are still listed to the model
     digestRetryHours: 12,       // a failed overview is asked for again after this long, if its memories didn't change   // most merge requests per character at the end of a catch-up
     verifyDelay: 800,              // debounce for edits / deletions / swipes
     recallTimeout: 20_000,         // ms before vector recall gives up and uses recent memories
@@ -806,7 +807,7 @@ function setEntryKeys(e, c, keys) {
         e.key = [...keys]; e.keysecondary = [];
         e.characterFilter = { isExclude: false, names: [c.filter || c.key.replace(/^card:/, '')], tags: [] };
     } else {
-        e.key = [c.name]; e.keysecondary = [...keys];
+        e.key = namesOf(c); e.keysecondary = [...keys];
         delete e.characterFilter;
     }
 }
@@ -1094,7 +1095,7 @@ function entryFields(c, mem, batchId, extraMeta = {}) {
     const fields = {
         comment: `🧠 ${c.name}: ${memory.length > TUNING.commentPreview ? memory.slice(0, TUNING.commentPreview) + '…' : memory}`,
         content: renderContent(c.name, memory, date),
-        key: isCard ? keys : [c.name],
+        key: isCard ? keys : namesOf(c),
         keysecondary: isCard ? [] : keys,
         selective: true,
         selectiveLogic: 0,
@@ -1544,9 +1545,51 @@ function isRemovedName(n) {
     return removedChars().some(r => norm(r.name) === n || (r.kind === KIND.CARD && norm(r.name).split(' ')[0] === n));
 }
 
+// ─── Other names of a character ──────────────────────────────────────
+//
+// When the memory model splits one character in two ("Gorin" and "the captain"),
+// combining them keeps the second name in store.aliases: { name, to: { key, name,
+// kind, filter } }. The model is told about it, and a memory written under that
+// name goes to the character it belongs to, also when messages are read again.
+
+function aliasList() {
+    return getStore()?.aliases || [];
+}
+
+function findAlias(n) {
+    return aliasList().find(a => norm(a.name) === n) || null;
+}
+
+/** A character's name, then the other names it goes by in this chat. */
+function namesOf(c) {
+    return [c.name, ...aliasList().filter(a => a.to.key === c.key).map(a => a.name)];
+}
+
+/** Is this character in the text, under any of its names? Other names count only in full. */
+function isMentioned(text, c) {
+    const [name, ...others] = namesOf(c);
+    if (mentions(text, name)) return true;
+    const found = Smart.makeMentionMatcher(text);
+    return others.some(x => found(x));
+}
+
+/** The character another name belongs to, or null if it gets no memories now. */
+function aliasTarget(alias, cast) {
+    const { key, name, kind, filter } = alias.to;
+    if (cast.has(key)) return cast.get(key);
+    // A card that left the group or became a narrator, a persona that isn't tracked, or a removed character.
+    if (kind !== KIND.NPC || removedKeys().has(key) || !getSettings().trackNpcs) return null;
+    const c = { key, name, kind, ...(filter ? { filter } : {}) };
+    cast.set(key, c);
+    return c;
+}
+
 function resolveCharacter(name, cast) {
     const s = getSettings();
     const n = norm(name);
+    // Another name you gave a character, unless a card in this chat has exactly that name.
+    const alias = findAlias(n);
+    if (alias && !getCards().some(c => norm(c.name) === n)) return aliasTarget(alias, cast);
     if (IGNORED_NAMES.has(n)) return null;
     // Narrator cards never get memories, even if the model names them.
     if (getCards().some(c => c.excluded && (norm(c.name) === n || norm(c.name).split(' ')[0] === n))) return null;
@@ -1577,7 +1620,7 @@ async function buildKnownBlock(cast, data, passage) {
     const entries = ourEntries(data);
     const blocks = [];
     for (const c of cast.values()) {
-        if (c.kind !== KIND.CARD && !mentions(passage, c.name)) continue;
+        if (c.kind !== KIND.CARD && !isMentioned(passage, c)) continue;
         const mine = entries.filter(e => e.memClusters.charKey === c.key).sort(byStoryOrder);
         let picked = mine.slice(-n);
         if (n && mine.length > n && s.activation === ACTIVATION.VECTOR && !catchUp) {
@@ -1601,11 +1644,17 @@ async function buildKnownBlock(cast, data, passage) {
 
 function castBlock(cast, passage) {
     const lines = [];
+    const others = [];
     for (const c of cast.values()) {
-        if (c.kind === KIND.CARD) lines.push(`- ${c.name} (main character)`);
-        else if (c.kind === KIND.USER) lines.push(`- ${c.name} (the user's character)`);
-        else if (mentions(passage, c.name)) lines.push(`- ${c.name} (side character)`);
+        const [, ...also] = namesOf(c);
+        const aka = also.length ? `; also called ${also.join(', ')}` : '';
+        if (c.kind === KIND.CARD) lines.push(`- ${c.name} (main character${aka})`);
+        else if (c.kind === KIND.USER) lines.push(`- ${c.name} (the user's character${aka})`);
+        else if (isMentioned(passage, c)) lines.push(`- ${c.name} (side character${aka})`);
+        else others.push(`- ${c.name} (side character, not named in this passage${aka})`);
     }
+    // Listed too, so the passage's "the captain" can be matched to someone already known.
+    lines.push(...others.slice(-TUNING.castOthersMax));
     for (const c of getCards()) {
         if (c.excluded) lines.push(`- ${c.name} (narrator or storyteller; does not get memories)`);
     }
@@ -1632,7 +1681,7 @@ function buildExtractPrompt(cast, known, passage, threads = []) {
     const s = getSettings();
     const user = userName();
     const npcRule = s.trackNpcs
-        ? 'Other named characters who take part in the passage (side characters, NPCs) also get memories. Use their name exactly as written in the passage. Do not create memories for unnamed people or crowds.'
+        ? 'Other named characters who take part in the passage (side characters, NPCs) also get memories. If the passage calls someone from the cast by another name, such as a nickname, a title, a first name or a description, use their name from the cast: never make a second character for the same person. For someone new, use their name as written in the passage. Do not create memories for unnamed people or crowds.'
         : 'Only create memories for characters listed in the cast.';
     const userRule = s.trackUser
         ? `${user} is the user's character and also gets memories.`
@@ -1688,6 +1737,7 @@ async function processRange(start, end) {
     const bookName = await ensureChatBook();
     const data = await Lore.loadBook(bookName);
     const cast = knownCast(data);
+    const castBefore = new Set(cast.keys());
     const known = await buildKnownBlock(cast, data, passage);
     let prompt = buildExtractPrompt(cast, known, passage, existingThreads(data));
     if (getSettings().modelDates) prompt += '\n\n' + modelDateBlock(data, start);
@@ -1745,6 +1795,14 @@ async function processRange(start, end) {
     await saveStore();
     log(`Batch ${start}-${end}: ${added} memories for ${touched.size} characters`);
     if (added) notify('success', `${added} new ${added === 1 ? 'memory' : 'memories'} for ${[...touched].map(k => cast.get(k)?.name || k).join(', ')}.`, { timeOut: 3000 });
+
+    // A side character who is new in this batch and looks like someone already here.
+    const fresh = [...touched].filter(k => k.startsWith('npc:') && !castBefore.has(k));
+    if (fresh.length) {
+        for (const p of likelySamePairs(await Lore.loadBook(bookName)).filter(x => fresh.includes(x.a.key) || fresh.includes(x.b.key))) {
+            notify('info', `"${p.a.name}" and "${p.b.name}" may be the same person. You can combine them under Characters.`, { timeOut: 8000 });
+        }
+    }
 
     if (catchUp) {
         for (const key of touched) catchUp.touched.add(key);
@@ -1984,7 +2042,7 @@ async function writeDigest(bookName, c, text, updatedAt, basis) {
         const fields = {
             comment: `🧠 ${c.name}: overview`,
             content: renderDigest(c.name, text),
-            key: [c.name],
+            key: namesOf(c),
             keysecondary: [],
             constant: true,
             disable: s.activation !== ACTIVATION.KEYWORD,
@@ -2705,7 +2763,7 @@ async function buildRecall(chat, speaker = currentSpeakerCard()) {
         }
         const npcK = speaker.excluded ? topK : Number(s.vecNpcTopK) || 3;
         for (const c of others.values()) {
-            if (!mentions(query, c.name)) continue;
+            if (!isMentioned(query, c)) continue;
             add(c, await recallFor(c, entries, query, npcK, 1));
         }
     }
@@ -3086,7 +3144,7 @@ async function saveEdit(form) {
         e.content = renderContent(m.character, text, m.date);
         e.comment = `🧠 ${m.character}: ${text.length > TUNING.commentPreview ? text.slice(0, TUNING.commentPreview) + '…' : text}`;
         if (m.kind === KIND.CARD) { e.key = v.keys; e.keysecondary = []; }
-        else { e.key = [m.character]; e.keysecondary = v.keys; }
+        else { e.key = namesOf({ key: m.charKey, name: m.character }); e.keysecondary = v.keys; }
         // The overview may repeat the old wording: drop it so it is rewritten from the edited memories.
         if (textChanged) {
             for (const dg of digestEntries(d)) if (dg.memClusters.charKey === m.charKey && !dg.memClusters.edited) delete d.entries[dg.uid];
@@ -3127,7 +3185,8 @@ async function saveAdd(form) {
         const n = norm(name);
         if (getCards().some(x => x.excluded && norm(x.name) === n)) { toastr.info(`${name} is set as a narrator and keeps no memories.`, TITLE); return; }
         if (isRemovedName(n)) { toastr.info(`${name} was removed from this chat. Add them again under Characters first.`, TITLE, { timeOut: 5000 }); return; }
-        c = cast.find(x => norm(x.name) === n) || { key: `npc:${n}`, name: name.slice(0, 40), kind: KIND.NPC };
+        const alias = findAlias(n);
+        c = cast.find(x => norm(x.name) === n) || (alias && cast.find(x => x.key === alias.to.key)) || { key: `npc:${n}`, name: name.slice(0, 40), kind: KIND.NPC };
     } else {
         c = cast.find(x => x.key === key) || null;
     }
@@ -4128,7 +4187,13 @@ function renderCharList(data) {
     const open = new Set(box.find('details.mc-cm[open]').map((_, el) => el.dataset.key).get());
     const rows = charListRows(data);
     const removed = removedChars();
-    box.html((rows.length ? rows.map(r => `
+    const pairs = likelySamePairs(data);
+    box.html(pairs.map(p => `
+        <div class="mc-cm-hint" data-a="${escapeHtml(p.a.key)}" data-b="${escapeHtml(p.b.key)}">
+            <span><i class="fa-solid fa-people-arrows"></i> <b>${escapeHtml(p.a.name)}</b> and <b>${escapeHtml(p.b.name)}</b> may be the same person.</span>
+            <button class="menu_button mc-cm-hint-yes">Combine…</button>
+            <button class="menu_button mc-cm-hint-no" title="Don't suggest these two again">Not the same</button>
+        </div>`).join('') + (rows.length ? rows.map(r => `
         <details class="mc-cm" data-key="${escapeHtml(r.key)}" ${open.has(r.key) ? 'open' : ''}>
             <summary title="Settings for ${escapeHtml(r.name)}">
                 <span class="mc-cm-name"><b>${escapeHtml(r.name)}</b> <small>${KIND_LABEL[r.kind] || ''}${r.added ? ' · added' : ''}</small></span>
@@ -4136,11 +4201,252 @@ function renderCharList(data) {
                 <i class="fa-solid fa-gear mc-cm-gear" aria-hidden="true"></i>
             </summary>
             <div class="mc-cm-body">
+                ${aliasHtml(r)}
+                <button class="menu_button mc-cm-same" title="The memory model made two characters out of one person? Put ${escapeHtml(r.name)} and the other one together"><i class="fa-solid fa-people-arrows"></i> Same person as…</button>
                 <button class="menu_button mc-cm-clear" ${r.count || r.overview ? '' : 'disabled'} title="Delete all of ${escapeHtml(r.name)}'s memories and keep ${escapeHtml(r.name)} in this list"><i class="fa-solid fa-eraser"></i> Clear all memories</button>
                 <button class="menu_button mc-cm-remove" title="Delete ${escapeHtml(r.name)}'s memories and stop saving new ones in this chat"><i class="fa-solid fa-user-minus"></i> Remove</button>
             </div>
         </details>`).join('') : '<small>No character has memories in this chat yet.</small>') +
         (removed.length ? `<small class="mc-cm-removed">Removed from this chat, so they get no new memories: ${removed.map(r => `<b>${escapeHtml(r.name)}</b>`).join(', ')}. Add one again to bring them back.</small>` : ''));
+}
+
+function aliasHtml(r) {
+    const also = aliasList().filter(a => a.to.key === r.key);
+    if (!also.length) return '';
+    return `<small class="mc-cm-aliases">Also called: ${also.map(a => `<span class="mc-cm-alias">${escapeHtml(a.name)} <i class="fa-solid fa-xmark mc-cm-alias-del" role="button" data-name="${escapeHtml(a.name)}" title="Take this name off ${escapeHtml(r.name)}: someone called ${escapeHtml(a.name)} becomes a separate character in new messages"></i></span>`).join(' ')}</small>`;
+}
+
+// ─── One person, two characters ──────────────────────────────────────
+
+/** Everyone who can be combined: the list, plus cards and others without memories yet. */
+function combinable(data) {
+    const all = new Map(charListRows(data).map(r => [r.key, r]));
+    for (const c of knownCast(data).values()) if (!all.has(c.key)) all.set(c.key, { key: c.key, name: c.name, kind: c.kind, count: 0, overview: false });
+    return [...all.values()];
+}
+
+function pairKey(a, b) {
+    return [a, b].sort().join('|');
+}
+
+/** Number of single-letter changes between two names, counted up to `max`. */
+function editDistance(a, b, max) {
+    if (Math.abs(a.length - b.length) > max) return max + 1;
+    let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+        const next = [i];
+        for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        row = next;
+    }
+    return row[b.length];
+}
+
+/** Words of a name for comparing: "The Captain" and "captain" are the same. */
+function nameWords(name) {
+    return Smart.words(norm(name)).filter(w => !['the', 'a', 'an'].includes(w));
+}
+
+function namesLookAlike(a, b) {
+    const x = nameWords(a), y = nameWords(b);
+    if (!x.length || !y.length) return false;
+    // One name holds the other: "Gorin" and "Captain Gorin".
+    const [short, long] = x.length <= y.length ? [x, y] : [y, x];
+    if (short.every(w => long.includes(w))) return true;
+    // A spelling slip: "Seraphina" and "Serafina".
+    const p = x.join(' '), q = y.join(' ');
+    const len = Math.min(p.length, q.length);
+    const max = len >= 8 ? 2 : len >= 5 ? 1 : 0;
+    return max > 0 && editDistance(p, q, max) <= max;
+}
+
+/**
+ * Pairs in this chat that may be one person: their names look alike, or the memory
+ * model itself noted one name as a nickname of the other. Only ever a suggestion,
+ * since "Mary" and "Mary Ann" can be two people. At least one is a side character.
+ */
+function likelySamePairs(data) {
+    if (!data) return [];
+    const people = combinable(data);
+    const dismissed = new Set(getStore()?.notSame || []);
+    const noted = new Set();
+    const byName = new Map(people.map(c => [norm(c.name), c]));
+    for (const e of ourEntries(data)) {
+        for (const ent of e.memClusters.entities || []) {
+            const main = byName.get(norm(ent.name));
+            if (!main) continue;
+            for (const other of ent.aliases || []) {
+                const c = byName.get(norm(other));
+                if (c && c !== main) noted.add(pairKey(main.key, c.key));
+            }
+        }
+    }
+    const out = [];
+    for (let i = 0; i < people.length; i++) {
+        for (let j = i + 1; j < people.length; j++) {
+            const a = people[i], b = people[j];
+            if (a.kind !== KIND.NPC && b.kind !== KIND.NPC) continue;
+            const key = pairKey(a.key, b.key);
+            if (dismissed.has(key)) continue;
+            if (noted.has(key) || namesLookAlike(a.name, b.name)) out.push({ a, b });
+        }
+    }
+    return out.slice(0, 5);
+}
+
+/** Ask who a character is the same as and which name stays, then combine them. */
+async function askCombine(key, otherKey = '') {
+    const { store, data, row: listed } = await charListTarget(key);
+    const people = store ? combinable(data) : [];
+    const row = listed || people.find(c => c.key === key);
+    if (!row) { updateUI(); return; }
+    // A card or your persona can't be folded into another one: one of the two must be a side character.
+    const options = people.filter(c => c.key !== key && (row.kind === KIND.NPC || c.kind === KIND.NPC));
+    if (!options.length) { toastr.info(`There is no other character in this chat to combine ${row.name} with.`, TITLE); return; }
+    let other = options.find(c => c.key === otherKey) || options.find(c => namesLookAlike(c.name, row.name)) || options[0];
+    let keep = null;
+    const ctx = SillyTavern.getContext();
+    const label = (c) => `${escapeHtml(c.name)} (${KIND_LABEL[c.kind] || ''}, ${c.count} ${c.count === 1 ? 'memory' : 'memories'})`;
+    const shown = ctx.callGenericPopup(`<h3>Combine two characters</h3>
+        <p>Use this when the memory model made two characters out of one person.</p>
+        <label for="mc_same_other"><b>${escapeHtml(row.name)}</b> is the same person as</label>
+        <select id="mc_same_other" class="text_pole">${options.map(c => `<option value="${escapeHtml(c.key)}" ${c === other ? 'selected' : ''}>${label(c)}</option>`).join('')}</select>
+        <label for="mc_same_keep">Name to keep</label>
+        <select id="mc_same_keep" class="text_pole"></select>
+        <p id="mc_same_info"></p>
+        <p class="mc-warning"><i class="fa-solid fa-triangle-exclamation"></i> The two can't be taken apart again afterwards.</p>`,
+        ctx.POPUP_TYPE.CONFIRM, '', { okButton: 'Combine', cancelButton: 'Cancel' });
+    const otherSel = document.getElementById('mc_same_other');
+    const keepSel = document.getElementById('mc_same_keep');
+    const showInfo = () => {
+        const gone = keep === row ? other : row;
+        const info = document.getElementById('mc_same_info');
+        if (info) info.textContent = `All memories go to ${keep.name}. "${gone.name}" becomes another name for ${keep.name}, so new memories under it go there too.`;
+    };
+    const showNames = () => {
+        // The card or persona always keeps its own name; otherwise the one with more memories is suggested.
+        const fixed = [row, other].find(c => c.kind !== KIND.NPC);
+        keep = fixed || (other.count > row.count ? other : row);
+        if (keepSel) {
+            keepSel.innerHTML = [row, other].map(c => `<option value="${escapeHtml(c.key)}" ${c === keep ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
+            keepSel.disabled = !!fixed;
+        }
+        showInfo();
+    };
+    otherSel?.addEventListener('change', () => { other = options.find(c => c.key === otherSel.value) || other; showNames(); });
+    keepSel?.addEventListener('change', () => { keep = keepSel.value === row.key ? row : other; showInfo(); });
+    showNames();
+    if (!await shown) return;
+    await combineCharacters(keep === row ? other : row, keep);
+}
+
+/** Give all of `from`'s memories to `to`, and make its name another name for `to` in this chat. */
+async function combineCharacters(from, to) {
+    const store = getStore();
+    if (!store) return;
+    if (running) { toastr.info('Memories are being updated right now. Try again when that is done.', TITLE); return; }
+    if (editingUid !== null) closeEditor();
+    const filter = getCards().find(c => c.key === to.key)?.filter || (to.kind === KIND.CARD ? to.key.replace(/^card:/, '') : undefined);
+    const target = { key: to.key, name: to.name, kind: to.kind, ...(filter ? { filter } : {}) };
+    // Names first: the entries below get them as keywords. Names of the one that goes move along.
+    const aliases = aliasList()
+        .filter(a => norm(a.name) !== norm(to.name) && norm(a.name) !== norm(from.name))
+        .map(a => (a.to.key === from.key || a.to.key === to.key ? { ...a, to: target } : a));
+    if (norm(from.name) !== norm(to.name)) aliases.push({ name: from.name, to: target });
+    const before = store.aliases;
+    store.aliases = aliases;
+
+    let moved = 0;
+    try {
+        if (store.bookName && Lore.bookExists(store.bookName)) {
+            await Lore.mutateBook(store.bookName, (d) => {
+                moved = 0;
+                const have = new Map(ourEntries(d).filter(e => e.memClusters.charKey === to.key).map(e => [norm(entryMemory(e)), e]));
+                for (const e of ourEntries(d)) {
+                    const m = e.memClusters;
+                    if (norm(m.source) === norm(from.name) && m.source) m.source = to.name;
+                    if (m.charKey !== from.key) continue;
+                    moved++;
+                    const memory = entryMemory(e);
+                    // Both had the same memory (often one they "shared"): keep one, with your settings from both.
+                    const twin = have.get(norm(memory));
+                    if (twin) {
+                        const t = twin.memClusters;
+                        if (m.edited && !t.edited) { t.edited = true; t.editedAt = m.editedAt; }
+                        if (m.pinned) setPinned(twin, true);
+                        t.importance = Math.max(clampImportance(t.importance), clampImportance(m.importance));
+                        delete d.entries[e.uid];
+                        continue;
+                    }
+                    const auto = memory === m.memory;   // content not hand-edited in the World Info editor
+                    Object.assign(m, { charKey: to.key, character: to.name, kind: to.kind });
+                    if (auto) e.content = renderContent(to.name, memory, m.date);
+                    e.comment = memoryComment(to.name, memory);
+                    e.constant = !!m.pinned || (to.kind === KIND.CARD && !!getSettings().cardConstant);
+                    have.set(norm(memory), e);
+                }
+                // Other names count as keywords for everything this character has.
+                for (const e of ourEntries(d)) if (e.memClusters.charKey === to.key) setEntryKeys(e, target, e.memClusters.keys || []);
+                // A memory they shared only with each other is no longer shared.
+                for (const e of ourEntries(d)) if (e.memClusters.share && !shareMates(d, e).length) delete e.memClusters.share;
+                // Overviews: one you wrote is kept (both, if you wrote both); the others are written again from all memories.
+                const mineDg = digestFor(d, to.key), fromDg = digestFor(d, from.key);
+                if (fromDg?.memClusters.edited) {
+                    const text = mineDg?.memClusters.edited ? `${digestText(mineDg)} ${digestText(fromDg)}` : digestText(fromDg);
+                    if (mineDg) delete d.entries[mineDg.uid];
+                    Object.assign(fromDg.memClusters, { charKey: to.key, character: to.name, kind: to.kind, text });
+                    delete fromDg.memClusters.basis;
+                    fromDg.content = renderDigest(to.name, text);
+                    fromDg.comment = `🧠 ${to.name}: overview`;
+                    setEntryKeys(fromDg, target, []);
+                    fromDg.key = namesOf(target);
+                } else {
+                    if (fromDg) delete d.entries[fromDg.uid];
+                    dropDigest(d, to.key);
+                }
+            });
+        }
+    } catch (e) {
+        store.aliases = before;
+        console.error(LOG, 'Combining characters failed:', e);
+        toastr.error(`Could not combine ${from.name} with ${to.name}: ${e?.message || e}`, TITLE);
+        return;
+    }
+    store.addedChars = (store.addedChars || []).filter(c => c.key !== from.key);
+    // Someone without memories would drop out of the list; the one you kept stays.
+    if (to.kind === KIND.NPC && !store.addedChars.some(c => c.key === to.key)) store.addedChars.push({ key: to.key, name: to.name, kind: to.kind, kept: true });
+    for (const field of ['digestKept', 'digestFailed']) if (store[field]) { delete store[field][from.key]; delete store[field][to.key]; }
+    store.notSame = (store.notSame || []).filter(k => !k.split('|').includes(from.key));
+    await saveStore();
+    invalidateOrder();
+    toastr.success(`${from.name} is now ${to.name}: moved ${moved} ${moved === 1 ? 'memory' : 'memories'}.`, TITLE, { timeOut: 5000 });
+    openAfterRender = to.key;
+    updateUI();
+    await Vec.purgeCollection(getSettings(), collectionKey(from.key)).catch(() => {});
+    if (store.bookName && Lore.bookExists(store.bookName)) await indexCharacters(store.bookName, [to.key]);
+}
+
+async function dismissSame(a, b) {
+    const store = getStore();
+    if (!store) return;
+    store.notSame = [...new Set([...(store.notSame || []), pairKey(a, b)])];
+    await saveStore();
+    updateUI();
+}
+
+/** Take another name off a character. Memories stay where they are; new ones under that name go to a separate character. */
+async function removeAlias(name) {
+    const store = getStore();
+    const alias = findAlias(norm(name));
+    if (!store || !alias) { updateUI(); return; }
+    store.aliases = aliasList().filter(a => a !== alias);
+    if (store.bookName && Lore.bookExists(store.bookName)) {
+        await Lore.mutateBook(store.bookName, (d) => {
+            for (const e of ourEntries(d)) if (e.memClusters.charKey === alias.to.key) setEntryKeys(e, alias.to, e.memClusters.keys || []);
+        });
+    }
+    await saveStore();
+    toastr.success(`${alias.name} is no longer another name for ${alias.to.name}. Memories stay with ${alias.to.name}.`, TITLE, { timeOut: 5000 });
+    updateUI();
 }
 
 async function charListTarget(key) {
@@ -4228,6 +4534,8 @@ async function addCharacter() {
         updateUI();
         return;
     }
+    const alias = findAlias(n);
+    if (alias) { toastr.info(`${alias.name} is another name for ${alias.to.name} in this chat. To make them two characters, take that name off under ${alias.to.name} first.`, TITLE, { timeOut: 7000 }); return; }
     const card = getCards().find(c => norm(c.name) === n);
     if (card?.excluded) { toastr.info(`${card.name} is set as a narrator. Tick "Save memories for ${card.name}" above to give them memories.`, TITLE, { timeOut: 6000 }); return; }
     const data = store.bookName && Lore.bookExists(store.bookName) ? await Lore.loadBook(store.bookName) : null;
@@ -4624,6 +4932,10 @@ function bindUI() {
     });
 
     $(document).on('click', '#mc_char_list .mc-cm-clear', function () { clearCharMemories(this.closest('.mc-cm').dataset.key); });
+    $(document).on('click', '#mc_char_list .mc-cm-same', function () { askCombine(this.closest('.mc-cm').dataset.key); });
+    $(document).on('click', '#mc_char_list .mc-cm-hint-yes', function () { const h = this.closest('.mc-cm-hint').dataset; askCombine(h.a, h.b); });
+    $(document).on('click', '#mc_char_list .mc-cm-hint-no', function () { const h = this.closest('.mc-cm-hint').dataset; dismissSame(h.a, h.b); });
+    $(document).on('click', '#mc_char_list .mc-cm-alias-del', function () { removeAlias(this.dataset.name); });
     $(document).on('click', '#mc_char_list .mc-cm-remove', function () { removeCharacter(this.closest('.mc-cm').dataset.key); });
     $(document).on('click', '#mc_add_char', () => addCharacter());
     $(document).on('change', '#mc_card_toggles .mc-card-toggle', function () {

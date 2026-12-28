@@ -41,6 +41,12 @@
 .memory-clusters-settings .mc-cm-body .menu_button { flex: 1 1 auto; margin: 0; }
 .memory-clusters-settings .mc-cm-body .mc-cm-remove { color: var(--warning, #e2412b); }
 .memory-clusters-settings .mc-cm-removed { margin-top: 4px; }
+.memory-clusters-settings .mc-cm-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; margin-bottom: 4px; border: 1px dashed var(--SmartThemeBorderColor, #888); border-radius: 6px; }
+.memory-clusters-settings .mc-cm-hint > span { flex: 1 1 12em; min-width: 0; overflow-wrap: anywhere; }
+.memory-clusters-settings .mc-cm-hint .menu_button { margin: 0; white-space: nowrap; width: auto; }
+.memory-clusters-settings .mc-cm-aliases { flex: 1 0 100%; }
+.memory-clusters-settings .mc-cm-alias { display: inline-block; margin-right: 6px; font-weight: bold; }
+.memory-clusters-settings .mc-cm-alias-del { cursor: pointer; opacity: .7; padding: 4px; }
 @media (pointer: coarse) {
     .memory-clusters-settings details.mc-cm > summary { min-height: 40px; }
 }
