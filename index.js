@@ -2822,8 +2822,19 @@ async function rebuildChat() {
         const ids = new Set(store.batches.map(b => b.id));
         const data = await Lore.loadBook(store.bookName);
         const keys = [...new Set(ourEntries(data).map(e => e.memClusters.charKey))];
-        await Lore.mutateBook(store.bookName, (d) => {
-            for (const e of ourEntries(d)) if (ids.has(e.memClusters.batchId)) delete d.entries[e.uid];
+        await Lore.mutateBook(store.bookName, async (d) => {
+            const back = new Map();   // imported originals that were merged with memories read here: these can't be read again
+            for (const e of ourEntries(d)) {
+                const m = e.memClusters;
+                if (!ids.has(m.batchId) && !(m.sources || []).some(src => ids.has(src.batchId))) continue;
+                delete d.entries[e.uid];
+                const c = { key: m.charKey, name: m.character, kind: m.kind, filter: e.characterFilter?.names?.[0] };
+                for (const src of m.sources || []) if (!src.batchId) back.set(`${c.key}|${norm(src.memory)}`, { c, src });
+            }
+            const present = new Set(ourEntries(d).map(e => `${e.memClusters.charKey}|${norm(e.memClusters.memory)}`));
+            for (const [sig, { c, src }] of back) {
+                if (!present.has(sig)) await Lore.addEntry(d, entryFields(c, src, null, { created: src.created, anchor: src.anchor, pos: src.pos }));
+            }
             for (const e of digestEntries(d)) if (keys.includes(e.memClusters.charKey)) delete d.entries[e.uid];
         });
         for (const k of keys) await Vec.purgeCollection(getSettings(), collectionKey(k));
@@ -3225,6 +3236,348 @@ async function saveAdd(form) {
     openAfterRender = c.key;
     await indexCharacters(bookName, [c.key, ...added.sh.touched]);
     updateUI();
+}
+
+// ─── Export and import ───────────────────────────────────────────────
+//
+// Memories travel as plain data: { type, version, chat, characters: [{ id, name, kind,
+// filter, aliases, overview }], threads, memories: [{ who, memory, ... }] }, oldest first.
+// Read batches, vectors and merge history belong to their own chat and stay behind, so
+// imported memories have no batch: rolling back or rebuilding this chat leaves them alone.
+
+const EXPORT_TYPE = 'starkit-memory-clusters';
+
+/** Memory text without the entry template around it, also when it was edited in the World Info editor. */
+function bareMemory(e) {
+    const text = entryMemory(e);
+    if (text === e.memClusters.memory) return text;
+    const [before, after] = renderContent(e.memClusters.character, '\u0001', e.memClusters.date).split('\u0001');
+    return after !== undefined && text.length > before.length + after.length && text.startsWith(before) && text.endsWith(after)
+        ? text.slice(before.length, text.length - after.length) : text;
+}
+
+/** Everything worth taking along from a memory lorebook. `store`: its chat's store, if that chat is open. */
+function packMemories(data, chatName, store = null) {
+    const starts = store ? batchStarts() : new Map();
+    const list = ourEntries(data).sort((a, b) => storyKey(a, starts) - storyKey(b, starts)
+        || (a.memClusters.created || 0) - (b.memClusters.created || 0) || a.uid - b.uid);
+    const characters = new Map();
+    for (const e of [...list, ...digestEntries(data)]) {
+        const m = e.memClusters;
+        if (!characters.has(m.charKey)) {
+            characters.set(m.charKey, { id: m.charKey, name: m.character, kind: m.kind, ...(m.kind === KIND.CARD ? { filter: e.characterFilter?.names?.[0] || m.charKey.replace(/^card:/, '') } : {}), aliases: [] });
+        }
+        const c = characters.get(m.charKey);
+        if (m.digest) c.overview = { text: digestText(e), ...(m.edited ? { edited: true } : {}) };
+        // A side character's entries carry its other names as keywords.
+        else if (!store && m.kind === KIND.NPC) c.aliases = [...new Set([...c.aliases, ...(e.key || []).filter(k => norm(k) !== norm(m.character))])];
+    }
+    for (const a of store?.aliases || []) characters.get(a.to.key)?.aliases.push(a.name);
+    return {
+        type: EXPORT_TYPE,
+        version: 1,
+        chat: chatName,
+        exported: new Date().toISOString(),
+        characters: [...characters.values()],
+        threads: Object.values(store?.threads || {}).map(t => ({ name: t.name, about: t.about || '' })),
+        memories: list.map(e => {
+            const m = e.memClusters;
+            const out = { who: m.charKey, memory: bareMemory(e), how: m.how, source: m.source, importance: m.importance, thread: m.thread, keys: m.keys, entities: m.entities };
+            for (const f of ['date', 'dateGuess', 'pinned', 'edited', 'manual', 'consolidated', 'threadLocked', 'share']) if (m[f]) out[f] = m[f];
+            return out;
+        }),
+    };
+}
+
+/** Check and clean data from a file. Returns null if there are no memories in it. */
+function readPack(raw, name = '') {
+    if (!raw || typeof raw !== 'object') return null;
+    // A memory lorebook exported from the World Info editor works too.
+    if (raw.entries && typeof raw.entries === 'object') {
+        const data = { entries: Object.fromEntries(Object.entries(raw.entries).filter(([, e]) => typeof e?.memClusters?.character === 'string')) };
+        return readPack(packMemories(data, name));
+    }
+    if (raw.type !== EXPORT_TYPE || !Array.isArray(raw.characters) || !Array.isArray(raw.memories)) return null;
+    const str = (v, max) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+    const characters = raw.characters.filter(c => c && typeof c.id === 'string' && norm(c.name)).map(c => ({
+        id: c.id,
+        name: str(c.name, 100),
+        kind: Object.values(KIND).includes(c.kind) ? c.kind : KIND.NPC,
+        filter: str(c.filter, 200),
+        aliases: (Array.isArray(c.aliases) ? c.aliases : []).map(a => str(a, 40)).filter(a => norm(a)).slice(0, 10),
+        overview: str(c.overview?.text, 20000),
+        overviewEdited: !!c.overview?.edited,
+        count: 0,
+    }));
+    const byId = new Map(characters.map(c => [c.id, c]));
+    const memories = raw.memories.filter(m => m && byId.has(m.who) && typeof m.memory === 'string' && m.memory.trim())
+        .map(m => ({ ...m, memory: m.memory.trim().slice(0, 20000) }));
+    for (const m of memories) byId.get(m.who).count++;
+    if (!memories.length) return null;
+    return {
+        chat: str(raw.chat, 200) || name,
+        characters: characters.filter(c => c.count),
+        threads: (Array.isArray(raw.threads) ? raw.threads : []).map(t => ({ name: str(t?.name, 60), about: str(t?.about, 300) })).filter(t => norm(t.name)),
+        memories,
+    };
+}
+
+/** Save a file. SillyTavern's own helper is used first: TauriTavern makes it work inside the app. */
+async function saveFile(text, fileName) {
+    for (const path of ['/scripts/utils.js', new URL('../../../utils.js', import.meta.url).href]) {
+        let mod = null;
+        try { mod = await import(path); } catch { continue; }
+        if (typeof mod.download === 'function') return mod.download(text, fileName, 'application/json');
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    a.download = fileName;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+async function exportMemories() {
+    if (!hasChat()) { toastr.info('Open a chat first.', TITLE); return; }
+    const store = getStore();
+    const data = store.bookName && Lore.bookExists(store.bookName) ? await Lore.loadBook(store.bookName) : null;
+    if (!ourEntries(data).length) { toastr.info('This chat has no memories to export yet.', TITLE); return; }
+    const pack = packMemories(data, String(currentChatId() || ''), store);
+    try {
+        const result = await saveFile(JSON.stringify(pack, null, 2), sanitizeBookName(`Memories - ${currentChatId()}`) + '.json');
+        if (result?.delivered === false) return;   // the app has already said why
+        toastr.success(`Exported ${pack.memories.length} ${pack.memories.length === 1 ? 'memory' : 'memories'} of ${joinNames(pack.characters.map(c => c.name))}.`, TITLE, { timeOut: 5000 });
+    } catch (e) {
+        console.error(LOG, 'Export failed:', e);
+        toastr.error(`Could not save the file: ${e?.message || e}`, TITLE);
+    }
+}
+
+/** Memory lorebooks of other chats, the ones for the open character first. */
+function otherMemoryBooks() {
+    const s = getSettings();
+    const prefix = sanitizeBookName(s.bookPrefix || '');
+    const mine = getStore()?.bookName;
+    const card = norm(getCards()[0]?.name || '');
+    const rank = (n) => (card && norm(n).includes(card) ? 0 : 1);
+    return Lore.bookNames().filter(n => n !== mine && (isMemoryBook(n) || (prefix && n.startsWith(prefix))))
+        .sort((a, b) => rank(a) - rank(b) || b.localeCompare(a, undefined, { numeric: true }));
+}
+
+async function importMemories() {
+    if (!hasChat()) { toastr.info('Open the chat that should get the memories first.', TITLE); return; }
+    if (running) { toastr.info('Memories are being updated right now. Try again when that is done.', TITLE); return; }
+    const ctx = SillyTavern.getContext();
+    const chatId = currentChatId();
+    const books = otherMemoryBooks();
+    const prefix = String(getSettings().bookPrefix || '');
+    const shown = ctx.callGenericPopup(`<h3>Import memories</h3>
+        <p>Copy memories into this chat from another chat, or from a file you exported. The other chat keeps its own.</p>
+        <label for="mc_imp_book">From another chat</label>
+        <select id="mc_imp_book" class="text_pole"><option value="">${books.length ? 'Choose a chat…' : 'No other chat has memories'}</option>${books.map(b => `<option value="${escapeHtml(b)}">${escapeHtml(prefix && b.startsWith(prefix) ? b.slice(prefix.length) : b)}</option>`).join('')}</select>
+        <p>Or from a file</p>
+        <label for="mc_imp_file" class="menu_button" style="width: auto; display: inline-block;"><i class="fa-solid fa-folder-open"></i> <span id="mc_imp_name">Choose a file…</span></label>
+        <input id="mc_imp_file" type="file" accept=".json,application/json" hidden>`,
+        ctx.POPUP_TYPE.CONFIRM, '', { okButton: 'Next', cancelButton: 'Cancel' });
+    const bookSel = document.getElementById('mc_imp_book');
+    const fileInput = document.getElementById('mc_imp_file');
+    // One or the other: the last one touched counts.
+    // (SillyTavern hides file fields, so the label is the button and shows the file's name.)
+    const showName = () => { document.getElementById('mc_imp_name').textContent = fileInput.files?.[0]?.name || 'Choose a file…'; };
+    bookSel?.addEventListener('change', () => { if (bookSel.value) fileInput.value = ''; showName(); });
+    fileInput?.addEventListener('change', () => { if (fileInput.files?.length) bookSel.value = ''; showName(); });
+    // Backing out of the file window must not count as cancelling the popup around it.
+    fileInput?.addEventListener('cancel', (ev) => ev.stopPropagation());
+    if (!await shown) return;
+    const file = fileInput?.files?.[0];
+    const book = bookSel?.value;
+    if (!file && !book) { toastr.info('Choose a chat or a file to import from.', TITLE); return; }
+    let pack = null;
+    try {
+        pack = file ? readPack(JSON.parse(await file.text()), file.name.replace(/\.json$/i, ''))
+            : readPack(packMemories(await Lore.loadBook(book), prefix && book.startsWith(prefix) ? book.slice(prefix.length) : book));
+    } catch (e) {
+        console.warn(LOG, 'Could not read the import:', e);
+    }
+    if (!pack) { toastr.warning(file ? `"${file.name}" has no memories in it. Choose a file made with "Export".` : 'That chat has no memories to import.', TITLE, { timeOut: 6000 }); return; }
+    await askImport(pack, chatId);
+}
+
+/** Who a character from another chat is here, if anyone: { target, skip }. */
+function matchImported(c, targets) {
+    const n = norm(c.name);
+    if (c.kind === KIND.CARD) {
+        const same = targets.find(t => t.kind === KIND.CARD && t.filter === c.filter);
+        if (same) return same;
+    }
+    // Your persona's memories go to your persona here, whatever its name.
+    if (c.kind === KIND.USER) return targets.find(t => t.kind === KIND.USER) || null;
+    const alias = findAlias(n);
+    return targets.find(t => norm(t.name) === n) || (alias && targets.find(t => t.key === alias.to.key)) || null;
+}
+
+/** Ask who gets whose memories and where they go in the story, then import. */
+async function askImport(pack, chatId) {
+    const ctx = SillyTavern.getContext();
+    const store = getStore();
+    const data = store.bookName && Lore.bookExists(store.bookName) ? await Lore.loadBook(store.bookName) : null;
+    const removed = removedKeys();
+    const targets = [...knownCast(data).values()];
+    const userKey = `user:${norm(userName())}`;
+    if (!removed.has(userKey) && !targets.some(t => t.key === userKey)) targets.push({ key: userKey, name: userName(), kind: KIND.USER });
+    const rows = pack.characters.map(c => {
+        const match = matchImported(c, targets);
+        const n = norm(c.name);
+        // Not here yet: they can come in as a side character, unless they get no memories in this chat.
+        const blocked = isRemovedName(n) || getCards().some(x => x.excluded && norm(x.name) === n);
+        const fresh = !match && !blocked && !targets.some(t => norm(t.name) === n) ? { key: `npc:${n}`, name: c.name.slice(0, 40), kind: KIND.NPC } : null;
+        return { c, match, fresh, blocked };
+    });
+    const hasOwn = ourEntries(data).length > 0;
+    const total = pack.memories.length;
+    const shown = ctx.callGenericPopup(`<h3>Import memories</h3>
+        <p><b>${total}</b> ${total === 1 ? 'memory' : 'memories'} from <b>${escapeHtml(pack.chat || 'a file')}</b>. Choose who gets them in this chat.</p>
+        <div class="mc-imp-list">${rows.map((r, i) => `<label for="mc_imp_to_${i}"><b>${escapeHtml(r.c.name)}</b> (${r.c.count} ${r.c.count === 1 ? 'memory' : 'memories'})${r.blocked ? ' <small>gets no memories in this chat</small>' : ''}</label>
+            <select id="mc_imp_to_${i}" class="text_pole mc-imp-to">
+                ${r.fresh ? `<option value="${escapeHtml(r.fresh.key)}" selected>${escapeHtml(r.fresh.name)} (new side character)</option>` : ''}
+                ${targets.map(t => `<option value="${escapeHtml(t.key)}" ${t === r.match ? 'selected' : ''}>${escapeHtml(t.name)} (${KIND_LABEL[t.kind] || ''})</option>`).join('')}
+                <option value="" ${!r.fresh && !r.match ? 'selected' : ''}>Don't import</option>
+            </select>`).join('')}</div>
+        <div ${hasOwn ? '' : 'style="display:none"'}>
+            <label for="mc_imp_place">When did they happen?</label>
+            <select id="mc_imp_place" class="text_pole">
+                <option value="before">Before this chat's memories</option>
+                <option value="after">After this chat's memories so far</option>
+            </select>
+        </div>
+        <p><small>Memories a character already has are skipped. Names inside the text of a memory stay as they are.</small></p>`,
+        ctx.POPUP_TYPE.CONFIRM, '', { okButton: 'Import', cancelButton: 'Cancel', allowVerticalScrolling: true });
+    const selects = rows.map((_, i) => document.getElementById(`mc_imp_to_${i}`));
+    const placeSel = document.getElementById('mc_imp_place');
+    if (!await shown) return;
+    if (currentChatId() !== chatId) { toastr.warning('The chat changed, so nothing was imported.', TITLE); return; }
+    if (running) { toastr.info('Memories are being updated right now. Try again when that is done.', TITLE); return; }
+    const to = new Map();
+    rows.forEach((r, i) => {
+        const key = selects[i]?.value;
+        const c = key && (targets.find(t => t.key === key) || (r.fresh?.key === key ? r.fresh : null));
+        if (c) to.set(r.c.id, c);
+    });
+    if (!to.size) { toastr.info('Nothing was imported.', TITLE); return; }
+    try {
+        await runImport(pack, to, placeSel?.value === 'after' ? 'after' : 'before');
+    } catch (e) {
+        console.error(LOG, 'Import failed:', e);
+        toastr.error(`Could not import the memories: ${e?.message || e}`, TITLE);
+    }
+}
+
+/** Story places for n imported memories, in order: all before the chat's first message, or after everything so far. */
+function importPlaces(data, n, where, starts) {
+    const keys = ourEntries(data).map(e => entryPlace(e, starts));
+    if (where === 'before') {
+        // Negative positions: before the first message, after what was imported there earlier.
+        const low = keys.map(p => p.key).filter(k => k < 0).reduce((a, b) => Math.max(a, b), -1);
+        return Array.from({ length: n }, (_, i) => ({ anchor: POS, frac: low - low * (i + 1) / (n + 1) }));
+    }
+    const lastBatch = (getStore()?.batches || []).reduce((x, b) => (!x || b.start > x.start ? b : x), null);
+    const last = keys.reduce((a, b) => (!a || b.key > a.key ? b : a), null);
+    if (lastBatch && (!last || last.key < lastBatch.start + 1)) {
+        // At the end of the last read messages, so messages read later still come after them.
+        const from = last && last.key >= lastBatch.start ? last.key - lastBatch.start : 0;
+        return Array.from({ length: n }, (_, i) => ({ anchor: lastBatch.id, frac: from + (1 - from) * (i + 1) / (n + 1) }));
+    }
+    const from = last && last.key < Number.MAX_SAFE_INTEGER ? last.key : -1;
+    return Array.from({ length: n }, (_, i) => ({ anchor: POS, frac: from + (i + 1) / (n + 1) }));
+}
+
+/** Copy the memories of a pack to this chat. `to`: character id in the pack -> character here. */
+async function runImport(pack, to, where) {
+    const store = getStore();
+    // Other names come along when the character is the same one here, unless that name is taken.
+    const names = [];
+    const taken = new Set([...knownCast(null).values(), ...to.values(), ...getCards()].map(c => norm(c.name)));
+    for (const c of pack.characters) {
+        const target = to.get(c.id);
+        if (!target || norm(target.name) !== norm(c.name)) continue;
+        for (const a of c.aliases) {
+            if (taken.has(norm(a)) || findAlias(norm(a)) || names.some(x => norm(x.name) === norm(a))) continue;
+            names.push({ name: a, to: { key: target.key, name: target.name, kind: target.kind, ...(target.filter ? { filter: target.filter } : {}) } });
+        }
+    }
+    const bookName = await ensureChatBook();
+    let added = 0, skipped = 0;
+    const touched = new Set();
+    const before = store.aliases;
+    if (names.length) store.aliases = [...aliasList(), ...names];
+    try {
+        await Lore.mutateBook(bookName, async (d) => {
+            const starts = batchStarts();
+            const had = new Set([...ourEntries(d), ...digestEntries(d)].map(e => e.memClusters.charKey));
+            const have = new Set(ourEntries(d).map(e => `${e.memClusters.charKey}|${norm(entryMemory(e))}`));
+            // A name taken by a side character who is only in this lorebook is not an alias.
+            if (names.length) {
+                const here = new Set(ourEntries(d).map(e => norm(e.memClusters.character)));
+                store.aliases = store.aliases.filter(a => !names.includes(a) || !here.has(norm(a.name)));
+            }
+            const list = [];
+            for (const m of pack.memories) {
+                const c = to.get(m.who);
+                if (!c) continue;
+                const sig = `${c.key}|${norm(m.memory)}`;
+                if (have.has(sig)) { skipped++; continue; }
+                have.add(sig);
+                list.push({ m, c });
+            }
+            const places = importPlaces(d, list.length, where, starts);
+            const shares = new Map();   // share id in the pack -> new one, so importing twice never links the wrong copies
+            const created = Date.now();
+            const mine = [];
+            for (const [i, { m, c }] of list.entries()) {
+                const extra = { created: created + i, imported: true };
+                for (const f of ['edited', 'manual', 'consolidated', 'threadLocked']) if (m[f] === true) extra[f] = true;
+                if (typeof m.share === 'string') {
+                    if (!shares.has(m.share)) shares.set(m.share, newId());
+                    extra.share = shares.get(m.share);
+                }
+                const fields = entryFields(c, { ...m, pinned: m.pinned === true, source: typeof m.source === 'string' ? m.source : '' }, null, extra);
+                setPlace(fields.memClusters, places[i], starts);
+                mine.push(await Lore.addEntry(d, fields));
+                touched.add(c.key);
+                added++;
+            }
+            for (const e of mine) if (e.memClusters.share && !shareMates(d, e).length) delete e.memClusters.share;
+            for (const a of store.aliases || []) {
+                for (const e of ourEntries(d)) if (names.includes(a) && e.memClusters.charKey === a.to.key) setEntryKeys(e, a.to, e.memClusters.keys || []);
+            }
+            // Overviews of characters who already had memories are written again from all of them.
+            for (const key of touched) if (had.has(key)) dropDigest(d, key);
+            pack.fresh = new Set([...touched].filter(key => !had.has(key)));
+        });
+    } catch (e) {
+        store.aliases = before;
+        throw e;
+    }
+    // Someone new here takes their overview along: it was written from the same memories.
+    for (const c of pack.characters) {
+        const target = to.get(c.id);
+        if (!c.overview || !target || !pack.fresh.has(target.key) || norm(target.name) !== norm(c.name)) continue;
+        if ([...to].filter(([, t]) => t.key === target.key).length > 1) continue;   // several became one
+        const mine = ourEntries(await Lore.loadBook(bookName)).filter(e => e.memClusters.charKey === target.key);
+        const updatedAt = mine.reduce((mx, e) => Math.max(mx, timeKey(e)), 0);
+        const basis = digestBasis(mine);
+        await writeDigest(bookName, target, c.overview, updatedAt, basis);
+        if (c.overviewEdited) await Lore.mutateBook(bookName, (d) => { const dg = digestFor(d, target.key); if (dg) dg.memClusters.edited = true; });
+        else store.digestKept = { ...(store.digestKept || {}), [target.key]: { text: c.overview, basis, updatedAt } };
+    }
+    const threads = addedThreads(store);
+    if (added) for (const t of pack.threads) if (!threads[norm(t.name)]) threads[norm(t.name)] = { name: t.name, about: t.about, created: Date.now() };
+    await saveStore();
+    const who = joinNames([...new Map([...to.values()].filter(c => touched.has(c.key)).map(c => [c.key, c.name])).values()]);
+    const also = skipped ? ` ${skipped} ${skipped === 1 ? 'was' : 'were'} already here.` : '';
+    if (added) toastr.success(`Imported ${added} ${added === 1 ? 'memory' : 'memories'} for ${who}.${also}`, TITLE, { timeOut: 5000 });
+    else toastr.info(`Nothing new to import.${also}`, TITLE);
+    updateUI();
+    await indexCharacters(bookName, [...touched]);
 }
 
 let openAfterRender = null;
@@ -4785,6 +5138,8 @@ function bindUI() {
         openAdd(this.dataset.key, this);
     });
     $('#mc_add').on('click', () => openAdd(null, null));
+    $('#mc_export').on('click', () => exportMemories());
+    $('#mc_import').on('click', () => importMemories());
 
     // Storylines
     $('#mc_regroup').on('click', () => regroupStorylines());

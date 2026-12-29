@@ -75,6 +75,10 @@ Memories are shown in story order. That means where they happened in the chat, n
 
 **Selecting many.** "Select" adds a checkbox to every memory. Tick the ones you want. To pick a whole run of memories, tick the first one and hold Shift while you tick the last one, or press "Select range" and tap the first one and then the last one. Then you can give them all a storyline or a date at once.
 
+**Moving memories to other chats.** "Export" saves all of this chat's memories to a file. "Import" copies memories into the open chat, either straight from another chat or from a file you exported. The other chat keeps its own. You then choose who gets each character's memories. The same card, your persona, and anyone with the same name are matched for you. Anyone else comes in as a new side character, or you can give their memories to someone else or leave them out. If this chat already has memories, you also choose if the new ones happened before them or after them.
+
+Dates, storylines, pins, shared memories and other names come along. So does the overview of someone who had no memories here yet. If they did have some, their overview is written again at a later update. Memories a character already has are skipped, so importing twice adds nothing. Imported memories stay when you rebuild. Names inside the text of a memory don't change. Storylines you added yourself that have a description or no memories yet only come along in a file.
+
 "Preview recall" shows exactly what the current character would remember right now. "Rebuild" deletes this chat's memories and reads the whole chat again from the start. It asks first, and you pick how many replies go in each request.
 
 ## 💫Characters
